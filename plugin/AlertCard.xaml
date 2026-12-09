@@ -1,0 +1,154 @@
+<Border Name="CardBorder" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Margin="14" CornerRadius="16" Background="#FFFFFF" BorderBrush="#E6E8F2" BorderThickness="1"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="ClearType">
+  <Border.Effect>
+    <DropShadowEffect BlurRadius="26" ShadowDepth="6" Color="#140A26" Opacity="0.14"/>
+  </Border.Effect>
+
+  <Grid FlowDirection="RightToLeft">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- Header (Draggable, minimal) -->
+    <Border Name="Header" Grid.Row="0" Padding="16,14,12,0" Background="Transparent" Cursor="SizeAll">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Native Mascot Avatar Host -->
+        <Grid Name="PetHost" Grid.Column="0" Width="32" Height="32" Cursor="Hand"
+              Background="Transparent" VerticalAlignment="Center" ClipToBounds="False" ToolTip="مکث"/>
+
+        <!-- Title + Subtle Subtitle -->
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="11,0,8,0">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse Name="AlertDot" Width="7" Height="7" Fill="#D97706" VerticalAlignment="Center" Margin="0,1,6,0"/>
+            <TextBlock Name="AlertHeading" Text="مصرف این گفتگو بالا رفته" FontSize="13.5" FontWeight="Bold" Foreground="#1C0D31" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+          <TextBlock Name="ContextSubtitle" Text="" FontSize="11" Foreground="#8A87A0" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+
+        <!-- Minimal Close -->
+        <Button Name="BtnClose" Grid.Column="2" Width="24" Height="24" Content="✕" Cursor="Hand"
+                VerticalAlignment="Top" Foreground="#9B98B0" Background="Transparent" FontSize="10.5" FontWeight="Bold" ToolTip="بستن">
+          <Button.Template>
+            <ControlTemplate TargetType="Button">
+              <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="7">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter TargetName="Face" Property="Background" Value="#F3F2FA"/>
+                  <Setter Property="Foreground" Value="#421E75"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Button.Template>
+        </Button>
+      </Grid>
+    </Border>
+
+    <!-- Body: Clean message + optional suggestion + Hairline Pressure Indicator -->
+    <StackPanel Grid.Row="1" Margin="16,11,16,0">
+      <StackPanel Name="Reasons"/>
+      <TextBlock Name="SuggestionText" Text="" FontSize="11.5" Foreground="#64617A" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0" Visibility="Collapsed"/>
+      <Border Name="PressureTrack" Background="#F1F2F8" Height="3" CornerRadius="1.5" Margin="0,10,0,0" SnapsToDevicePixels="True">
+        <Grid FlowDirection="LeftToRight">
+          <Border Name="PressureFill" HorizontalAlignment="Right" Width="180" Height="3" CornerRadius="1.5" Background="#D97706"/>
+        </Grid>
+      </Border>
+    </StackPanel>
+
+    <!-- Clean Integrated Action Area (2-row safe layout: zero overlap) -->
+    <StackPanel Grid.Row="2" Margin="16,12,16,14">
+      <Button Name="ActionBtn" Height="32" Content="کپی پرامپت" Cursor="Hand" Margin="0,0,0,8"
+              Foreground="#FFFFFF" Background="#421E75" FontSize="12" FontWeight="SemiBold" Visibility="Collapsed">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="8" Padding="14,0">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#552B96"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#311559"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
+
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <Button Name="DismissBtn" Grid.Column="0" Height="30" Content="فهمیدم" Cursor="Hand"
+                Foreground="#421E75" Background="#F4F3FD" FontSize="11.5" FontWeight="SemiBold">
+          <Button.Template>
+            <ControlTemplate TargetType="Button">
+              <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="8" Padding="14,0">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="#E7E4FA"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#DCD7F7"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Button.Template>
+        </Button>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button Name="MuteChatBtn" Height="30" Content="بی‌صدای این چت" Cursor="Hand"
+                  Foreground="#64617A" Background="Transparent" FontSize="11" FontWeight="SemiBold" Margin="0,0,2,0" ToolTip="دیگر برای این گفتگو هشدار نشان داده نشود">
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                  <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.78"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
+
+          <Button Name="SnoozeBtn" Height="30" Content="مکث ۳۰د" Cursor="Hand"
+                  Foreground="#64617A" Background="Transparent" FontSize="11" FontWeight="SemiBold" Margin="0,0,2,0" ToolTip="توقف موقت تمام هشدارها به مدت ۳۰ دقیقه">
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                  <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.78"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
+
+          <Button Name="OpenDash" Height="30" Content="داشبورد" Cursor="Hand"
+                  Foreground="#421E75" Background="Transparent" FontSize="11" FontWeight="Bold">
+            <Button.Template>
+              <ControlTemplate TargetType="Button">
+                <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="8" Padding="8,0">
+                  <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.78"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Button.Template>
+          </Button>
+        </StackPanel>
+      </Grid>
+    </StackPanel>
+  </Grid>
+</Border>

@@ -1,0 +1,259 @@
+// Quota Guard — Google Apps Script Backend (Google Drive JSON Store)
+// این کد را در script.google.com قرار دهید و به صورت Web App (دسترسی: Anyone) منتشر کنید.
+
+var DATA_FILE_NAME = 'quota-guard-team-data.json';
+// اختیاری: اگر این کلید را پر کنید، فقط ادمینی که همین کلید را در تنظیمات اپ وارد کرده می‌تواند گزارش تیم (doGet) را بخواند.
+var ADMIN_KEY = '';
+var MAX_CONVERSATION_DAYS = 30;
+var MAX_CONVERSATIONS = 300;
+
+function getOrCreateDataFile_() {
+  var files = DriveApp.getFilesByName(DATA_FILE_NAME);
+  if (files.hasNext()) {
+    return files.next();
+  }
+  var initial = { users: {}, conversations: {}, alerts: [] };
+  return DriveApp.createFile(DATA_FILE_NAME, JSON.stringify(initial), MimeType.PLAIN_TEXT);
+}
+
+function readStore_() {
+  var file = getOrCreateDataFile_();
+  var text = file.getBlob().getDataAsString('UTF-8');
+  if (!text || text.trim() === '') {
+    return { users: {}, conversations: {}, alerts: [] };
+  }
+  try {
+    var data = JSON.parse(text);
+    if (!data.users) data.users = {};
+    if (!data.conversations) data.conversations = {};
+    if (!data.alerts) data.alerts = [];
+    return data;
+  } catch (err) {
+    return { users: {}, conversations: {}, alerts: [] };
+  }
+}
+
+function writeStore_(data) {
+  var file = getOrCreateDataFile_();
+  file.setContent(JSON.stringify(data));
+}
+
+function jsonOut_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var body = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    var payload = JSON.parse(body);
+    var store = readStore_();
+
+    var userName = (payload.userName || 'کاربر ناشناس').toString().trim();
+    var machineId = (payload.machineId || 'unknown').toString().trim();
+    var userKey = userName + '@' + machineId;
+    var nowIso = new Date().toISOString();
+
+    if (!store.users[userKey]) {
+      store.users[userKey] = {
+        userKey: userKey,
+        userName: userName,
+        machineId: machineId,
+        totalTokens: 0,
+        heavyTokens: 0,
+        totalSteps: 0,
+        alertCount: 0,
+        lastModel: '',
+        lastSeen: nowIso
+      };
+    }
+
+    var u = store.users[userKey];
+    u.userName = userName;
+    u.machineId = machineId;
+    u.lastSeen = payload.updatedAt || nowIso;
+    if (payload.model) u.lastModel = payload.model;
+
+    var convId = (payload.conversationId || '').toString().trim();
+    if (convId) {
+      var convKey = userKey + '::' + convId;
+      var prev = store.conversations[convKey] || {
+        tokens: 0,
+        heavyTokens: 0,
+        steps: 0,
+        alertCount: 0
+      };
+      var newTokens = Number(payload.tokens || 0);
+      var newBurnTokens = Number(payload.totalBurnTokens || 0);
+      var newSteps = Number(payload.steps || 0);
+      var isHeavy = Boolean(payload.isHeavy);
+
+      store.conversations[convKey] = {
+        convKey: convKey,
+        userKey: userKey,
+        userName: userName,
+        machineId: machineId,
+        accountEmail: payload.accountEmail || prev.accountEmail || '',
+        client: payload.client || prev.client || 'antigravity',
+        isIde: Boolean(payload.isIde || prev.isIde || false),
+        cacheCreateTokens: Number(payload.cacheCreateTokens || prev.cacheCreateTokens || 0),
+        conversationId: convId,
+        chatTitle: payload.chatTitle || prev.chatTitle || '',
+        model: payload.model || prev.model || '',
+        isHeavy: isHeavy,
+        tokens: Math.max(prev.tokens || 0, newTokens),
+        totalBurnTokens: Math.max(prev.totalBurnTokens || 0, newBurnTokens),
+        sizeBytes: Number(payload.sizeBytes || prev.sizeBytes || 0),
+        steps: Math.max(prev.steps || 0, newSteps),
+        browseCount: Number(payload.browseCount || prev.browseCount || 0),
+        visionCount: Number(payload.visionCount || prev.visionCount || 0),
+        cmdCount: Number(payload.cmdCount || prev.cmdCount || 0),
+        fileReadKB: Number(payload.fileReadKB || prev.fileReadKB || 0),
+        mcpCount: Number(payload.mcpCount || prev.mcpCount || 0),
+        subagentCount: Number(payload.subagentCount || prev.subagentCount || 0),
+        burnReason: payload.burnReason || prev.burnReason || '',
+        promptHint: payload.promptHint || prev.promptHint || '',
+        suggestion: payload.suggestion || prev.suggestion || '',
+        updatedAt: payload.updatedAt || nowIso
+      };
+    }
+
+    // Recompute user totals from their conversations
+    var sumTokens = 0;
+    var sumHeavyTokens = 0;
+    var sumSteps = 0;
+    var sumCmd = 0;
+    var sumMcp = 0;
+    var sumSub = 0;
+    var sumFileKB = 0;
+    var convCount = 0;
+    for (var ck in store.conversations) {
+      var c = store.conversations[ck];
+      if (c.userKey === userKey) {
+        convCount++;
+        var effTok = Number(c.totalBurnTokens || 0) > 0 ? Number(c.totalBurnTokens) : Number(c.tokens || 0);
+        sumTokens += effTok;
+        if (c.isHeavy) sumHeavyTokens += effTok;
+        sumSteps += Number(c.steps || 0);
+        sumCmd += Number(c.cmdCount || 0);
+        sumMcp += Number(c.mcpCount || 0);
+        sumSub += Number(c.subagentCount || 0);
+        sumFileKB += Number(c.fileReadKB || 0);
+      }
+    }
+    u.totalTokens = sumTokens;
+    u.heavyTokens = sumHeavyTokens;
+    u.totalSteps = sumSteps;
+    u.cmdCount = sumCmd;
+    u.mcpCount = sumMcp;
+    u.subagentCount = sumSub;
+    u.fileReadKB = sumFileKB;
+    u.conversationCount = convCount;
+
+    if (payload.type === 'alert' && payload.lines && payload.lines.length > 0) {
+      u.alertCount = Number(u.alertCount || 0) + 1;
+      store.alerts.unshift({
+        timestamp: payload.updatedAt || nowIso,
+        userName: userName,
+        machineId: machineId,
+        accountEmail: payload.accountEmail || '',
+        conversationId: convId,
+        chatTitle: payload.chatTitle || '',
+        model: payload.model || '',
+        tokens: Number(payload.tokens || 0),
+        sizeBytes: Number(payload.sizeBytes || 0),
+        steps: Number(payload.steps || 0),
+        severity: payload.severity || 'warning',
+        tone: payload.tone || 'amber',
+        burnReason: payload.burnReason || '',
+        promptHint: payload.promptHint || '',
+        suggestion: payload.suggestion || '',
+        lines: payload.lines
+      });
+      if (store.alerts.length > 150) {
+        store.alerts = store.alerts.slice(0, 150);
+      }
+    }
+
+    // پاکسازی خودکار مکالمات قدیمی‌تر از ۳۰ روز و محدود کردن سقف رکوردها
+    var cutoffMs = Date.now() - (MAX_CONVERSATION_DAYS * 24 * 60 * 60 * 1000);
+    var convKeys = Object.keys(store.conversations);
+    if (convKeys.length > 0) {
+      var kept = [];
+      for (var j = 0; j < convKeys.length; j++) {
+        var item = store.conversations[convKeys[j]];
+        var ts = item && item.updatedAt ? Date.parse(item.updatedAt) : 0;
+        if (!ts || ts >= cutoffMs) {
+          kept.push({ k: convKeys[j], ts: ts || 0 });
+        } else {
+          delete store.conversations[convKeys[j]];
+        }
+      }
+      if (kept.length > MAX_CONVERSATIONS) {
+        kept.sort(function (a, b) { return b.ts - a.ts; });
+        for (var m = MAX_CONVERSATIONS; m < kept.length; m++) {
+          delete store.conversations[kept[m].k];
+        }
+      }
+    }
+
+    writeStore_(store);
+    return jsonOut_({ ok: true, userKey: userKey, updatedAt: nowIso });
+  } catch (err) {
+    return jsonOut_({ ok: false, error: err.toString() });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function doGet(e) {
+  if (ADMIN_KEY && (!e || !e.parameter || e.parameter.key !== ADMIN_KEY)) {
+    return jsonOut_({ ok: false, error: 'Unauthorized: invalid admin key' });
+  }
+  var store = readStore_();
+  var usersList = [];
+  var grandTotalTokens = 0;
+  var grandHeavyTokens = 0;
+  var grandAlerts = 0;
+
+  for (var uk in store.users) {
+    var u = store.users[uk];
+    grandTotalTokens += Number(u.totalTokens || 0);
+    grandHeavyTokens += Number(u.heavyTokens || 0);
+    grandAlerts += Number(u.alertCount || 0);
+    usersList.push(u);
+  }
+
+  for (var i = 0; i < usersList.length; i++) {
+    var tok = Number(usersList[i].totalTokens || 0);
+    usersList[i].sharePercent = grandTotalTokens > 0
+      ? Math.round((tok / grandTotalTokens) * 1000) / 10
+      : 0;
+  }
+
+  usersList.sort(function (a, b) {
+    return Number(b.totalTokens || 0) - Number(a.totalTokens || 0);
+  });
+
+  var convList = [];
+  for (var ck in store.conversations) {
+    convList.push(store.conversations[ck]);
+  }
+  convList.sort(function (a, b) {
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
+
+  return jsonOut_({
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    grandTotalTokens: grandTotalTokens,
+    grandHeavyTokens: grandHeavyTokens,
+    grandAlerts: grandAlerts,
+    users: usersList,
+    conversations: convList.slice(0, 80),
+    alerts: (store.alerts || []).slice(0, 50)
+  });
+}

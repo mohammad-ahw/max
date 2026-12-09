@@ -1,0 +1,37 @@
+{
+  "quota-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": ".\\QuotaGuardHook.exe",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": ".\\QuotaGuardHook.exe",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "browser_.*|read_url|web_search|google_search|search_web|generate_image|view_image|read_image|screenshot|run_command|view_file|read_file|mcp_.*|invoke_subagent|run_workflow|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".\\QuotaGuardHook.exe",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": ".\\QuotaGuardHook.exe",
+        "timeout": 5
+      }
+    ]
+  }
+}
