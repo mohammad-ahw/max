@@ -712,6 +712,35 @@ namespace QuotaGuard
             catch { return false; }
         }
 
+        public static string NormalizeDailyKey(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return "";
+            string[] parts = key.Trim().Split('-');
+            if (parts.Length == 3)
+            {
+                int y, m, d;
+                if (int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out y) &&
+                    int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out m) &&
+                    int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out d))
+                {
+                    if (y >= 1300 && y <= 1599)
+                    {
+                        try
+                        {
+                            DateTime g = Jalali.ToDateTime(y, m, d, 0, 0, 0, 0);
+                            return g.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        }
+                        catch { }
+                    }
+                    else if (y >= 2000 && y <= 2200)
+                    {
+                        return string.Format(CultureInfo.InvariantCulture, "{0:D4}-{1:D2}-{2:D2}", y, m, d);
+                    }
+                }
+            }
+            return key.Trim();
+        }
+
         public static Dictionary<string, long> LoadDailyBurnMap()
         {
             var map = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -724,7 +753,14 @@ namespace QuotaGuard
                 foreach (var kv in root)
                 {
                     var entry = kv.Value as Dictionary<string, object>;
-                    if (entry != null) map[kv.Key] = GetLong(entry, "burnTokens", 0);
+                    if (entry != null)
+                    {
+                        string nk = NormalizeDailyKey(kv.Key);
+                        if (string.IsNullOrEmpty(nk)) continue;
+                        long val = GetLong(entry, "burnTokens", 0);
+                        if (map.ContainsKey(nk)) map[nk] += val;
+                        else map[nk] = val;
+                    }
                 }
             }
             catch { }
@@ -737,18 +773,11 @@ namespace QuotaGuard
             yesterdayBurn = 0;
             try
             {
-                string p = System.IO.Path.Combine(StateDir, "daily_usage.json");
-                if (!File.Exists(p)) return;
-                var root = TryParseJson(File.ReadAllText(p, Utf8NoBom));
-                if (root == null) return;
+                var map = LoadDailyBurnMap();
                 string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 string yestKey = DateTime.Now.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                object rawT;
-                if (root.TryGetValue(todayKey, out rawT) && rawT is Dictionary<string, object>)
-                    todayBurn = GetLong((Dictionary<string, object>)rawT, "burnTokens", 0);
-                object rawY;
-                if (root.TryGetValue(yestKey, out rawY) && rawY is Dictionary<string, object>)
-                    yesterdayBurn = GetLong((Dictionary<string, object>)rawY, "burnTokens", 0);
+                if (map.ContainsKey(todayKey)) todayBurn = map[todayKey];
+                if (map.ContainsKey(yestKey)) yesterdayBurn = map[yestKey];
             }
             catch { }
         }
@@ -1194,6 +1223,25 @@ namespace QuotaGuard
             worker.Start();
 
             if (showOnStart) OpenDashboard();
+
+            // Check GitHub for a newer release on every launch.
+            AppUpdater.CheckAsync(delegate
+            {
+                app.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (dashboard != null) dashboard.RefreshUpdateButton();
+                    if (AppUpdater.State == UpdateState.Available && tray != null)
+                    {
+                        try
+                        {
+                            tray.ShowBalloonTip(5000, "مکث — آپدیت موجود است",
+                                "نسخه " + AppUpdater.LatestVersion + " منتشر شده است. داشبورد را باز کنید تا دانلود و نصب شود.",
+                                WinForms.ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                }));
+            });
         }
 
         void StartWatcher()
@@ -3847,6 +3895,9 @@ namespace QuotaGuard
         readonly Border snoozeSwitchTrack;
         readonly Border snoozeSwitchKnob;
         readonly TranslateTransform snoozeKnobTrans;
+        readonly Button btnUpdate;
+        readonly Ellipse updateDot;
+        readonly TextBlock updateBtnText;
         bool? lastStrictUiState;
         bool? lastSnoozeUiState;
         readonly Border syncSetupBanner;
@@ -4007,6 +4058,9 @@ namespace QuotaGuard
             snoozeSwitchTrack = (Border)root.FindName("SnoozeSwitchTrack");
             snoozeSwitchKnob = (Border)root.FindName("SnoozeSwitchKnob");
             snoozeKnobTrans = (TranslateTransform)root.FindName("SnoozeKnobTrans");
+            btnUpdate = (Button)root.FindName("BtnUpdate");
+            updateDot = (Ellipse)root.FindName("UpdateDot");
+            updateBtnText = (TextBlock)root.FindName("UpdateBtnText");
             syncSetupBanner = (Border)root.FindName("SyncSetupBanner");
 
             kpiStatusLabel = (TextBlock)root.FindName("KpiStatusLabel");
@@ -4088,6 +4142,12 @@ namespace QuotaGuard
             if (btnAiAll != null) btnAiAll.Click += delegate { selectedAiFilter = "all"; RefreshData(); };
             if (btnAiAgy != null) btnAiAgy.Click += delegate { selectedAiFilter = "antigravity"; RefreshData(); };
             if (btnAiClaude != null) btnAiClaude.Click += delegate { selectedAiFilter = "claude-code"; RefreshData(); };
+
+            if (btnUpdate != null)
+            {
+                btnUpdate.Click += delegate { HandleUpdateButtonClick(); };
+                RefreshUpdateButton();
+            }
 
             if (overviewScroll != null)
             {
@@ -4628,9 +4688,10 @@ namespace QuotaGuard
                 DateTime d = todayDate.AddDays(-(6 - i));
                 weekDays[i] = d;
                 string dk = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                long jVal = (selectedAiFilter == "all" && dailyJson.ContainsKey(dk)) ? dailyJson[dk] : 0;
+                bool hasDailyJson = selectedAiFilter == "all" && dailyJson.ContainsKey(dk);
+                long jVal = hasDailyJson ? dailyJson[dk] : 0;
                 long cVal = chatDaySums.ContainsKey(dk) ? chatDaySums[dk] : 0;
-                long val = Math.Max(jVal, cVal);
+                long val = hasDailyJson ? jVal : cVal;
                 weekBurns[i] = val;
 
                 // Working days in Iran: Saturday (شنبه) through Wednesday (چهارشنبه)
@@ -5407,17 +5468,35 @@ namespace QuotaGuard
             }
 
             // 3. Peak Usage Day (7 days) + top conversation on that day
-            var dayTotals = new Dictionary<string, long>();
-            var dayTopChat = new Dictionary<string, ConversationInfo>();
-            var daySampleDt = new Dictionary<string, DateTimeOffset>();
+            var dayTotals = new Dictionary<string, long>(StringComparer.Ordinal);
+            var dayTopChat = new Dictionary<string, ConversationInfo>(StringComparer.Ordinal);
+            var daySampleDt = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+            bool allLocal = true;
             foreach (var c in activeChats)
             {
+                if (c.IsRemote) allLocal = false;
                 string dayKey = c.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 long weight = c.EffectiveTokens > 0 ? c.EffectiveTokens : Math.Max(1, c.LastSeenSize / 4);
                 if (!dayTotals.ContainsKey(dayKey)) { dayTotals[dayKey] = 0; daySampleDt[dayKey] = c.UpdatedAt; }
                 dayTotals[dayKey] += weight;
                 if (!dayTopChat.ContainsKey(dayKey) || c.LastTokens > dayTopChat[dayKey].LastTokens)
                     dayTopChat[dayKey] = c;
+            }
+            if (allLocal && selectedAiFilter == "all")
+            {
+                var dailyMap = DataStore.LoadDailyBurnMap();
+                DateTime todayLocal = DateTime.Now.Date;
+                for (int i = 0; i < 7; i++)
+                {
+                    DateTime d = todayLocal.AddDays(-i);
+                    string dk = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    if (dailyMap.ContainsKey(dk) && dailyMap[dk] > 0)
+                    {
+                        dayTotals[dk] = dailyMap[dk];
+                        if (!daySampleDt.ContainsKey(dk))
+                            daySampleDt[dk] = new DateTimeOffset(d, DateTimeOffset.Now.Offset);
+                    }
+                }
             }
             string peakDay = null;
             long peakVal = -1;
@@ -5427,16 +5506,19 @@ namespace QuotaGuard
             }
             if (peakDay != null)
             {
-                var topChat = dayTopChat[peakDay];
-                long dayRealTokens = 0;
-                foreach (var c in activeChats)
-                    if (c.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == peakDay)
-                        dayRealTokens += c.EffectiveTokens;
-
-                insightPeakDayValue.Text = DataStore.FormatJalaliDay(daySampleDt[peakDay]) + " — " + (dayRealTokens > 0 ? DataStore.FormatTokensCompact(dayRealTokens) : DataStore.FormatSizeCompact(topChat.LastSeenSize));
-                string shortId = topChat.ConversationId.Length > 8 ? topChat.ConversationId.Substring(0, 8) : topChat.ConversationId;
-                string topTitle = !string.IsNullOrWhiteSpace(topChat.ChatTitle) ? topChat.ChatTitle : "گفتگوی " + shortId;
-                insightPeakDayMeta.Text = "بیشترین سهم: " + topTitle;
+                ConversationInfo topChat = dayTopChat.ContainsKey(peakDay) ? dayTopChat[peakDay] : null;
+                long dayRealTokens = dayTotals[peakDay];
+                insightPeakDayValue.Text = DataStore.FormatJalaliDay(daySampleDt[peakDay]) + " — " + (dayRealTokens > 0 ? DataStore.FormatTokensCompact(dayRealTokens) : (topChat != null ? DataStore.FormatSizeCompact(topChat.LastSeenSize) : "—"));
+                if (topChat != null)
+                {
+                    string shortId = topChat.ConversationId.Length > 8 ? topChat.ConversationId.Substring(0, 8) : topChat.ConversationId;
+                    string topTitle = !string.IsNullOrWhiteSpace(topChat.ChatTitle) ? topChat.ChatTitle : "گفتگوی " + shortId;
+                    insightPeakDayMeta.Text = "بیشترین سهم: " + topTitle;
+                }
+                else
+                {
+                    insightPeakDayMeta.Text = "بر اساس مجموع مصرف ثبت‌شده آن روز";
+                }
             }
             else
             {
@@ -7061,6 +7143,76 @@ namespace QuotaGuard
             return rtb;
         }
 
+        public void RefreshUpdateButton()
+        {
+            if (btnUpdate == null || updateBtnText == null || updateDot == null) return;
+            var st = AppUpdater.State;
+            switch (st)
+            {
+                case UpdateState.Available:
+                    btnUpdate.Visibility = Visibility.Visible;
+                    btnUpdate.IsEnabled = true;
+                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(66, 30, 117));
+                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(66, 30, 117));
+                    updateDot.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                    updateBtnText.Text = "آپدیت موجود است (v" + AppUpdater.LatestVersion + ")";
+                    btnUpdate.ToolTip = "کلیک کنید تا نسخه جدید دانلود شود";
+                    break;
+                case UpdateState.Downloading:
+                    btnUpdate.Visibility = Visibility.Visible;
+                    btnUpdate.IsEnabled = false;
+                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(96, 65, 147));
+                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 65, 147));
+                    updateDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                    updateBtnText.Text = "در حال دانلود (" + AppUpdater.ProgressPercent + "٪)...";
+                    btnUpdate.ToolTip = "در حال دریافت بسته آپدیت از گیت‌هاب";
+                    break;
+                case UpdateState.ReadyToInstall:
+                    btnUpdate.Visibility = Visibility.Visible;
+                    btnUpdate.IsEnabled = true;
+                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+                    updateDot.Fill = Brushes.White;
+                    updateBtnText.Text = "راه‌اندازی مجدد برای نصب";
+                    btnUpdate.ToolTip = "نسخه " + AppUpdater.LatestVersion + " دانلود شده است. کلیک کنید تا برنامه بسته، نصب و دوباره باز شود.";
+                    break;
+                case UpdateState.Error:
+                    btnUpdate.Visibility = Visibility.Visible;
+                    btnUpdate.IsEnabled = true;
+                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(185, 28, 28));
+                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(185, 28, 28));
+                    updateDot.Fill = Brushes.White;
+                    updateBtnText.Text = "خطا در آپدیت — تلاش مجدد";
+                    btnUpdate.ToolTip = AppUpdater.ErrorMessage;
+                    break;
+                default:
+                    btnUpdate.Visibility = Visibility.Collapsed;
+                    break;
+            }
+        }
+
+        void HandleUpdateButtonClick()
+        {
+            var st = AppUpdater.State;
+            if (st == UpdateState.Available || st == UpdateState.Error)
+            {
+                AppUpdater.DownloadAsync(delegate
+                {
+                    Dispatcher.BeginInvoke(new Action(RefreshUpdateButton));
+                });
+            }
+            else if (st == UpdateState.ReadyToInstall)
+            {
+                AppUpdater.InstallAndRestart(delegate
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        try { Application.Current.Shutdown(); } catch { Environment.Exit(0); }
+                    }));
+                });
+            }
+        }
+
         static Button MakeSmallButton(string text, Color bg, Color fg)
         {
             return new Button
@@ -7075,6 +7227,395 @@ namespace QuotaGuard
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold
             };
+        }
+    }
+
+    enum UpdateState
+    {
+        Idle,
+        Checking,
+        Available,
+        Downloading,
+        ReadyToInstall,
+        Error
+    }
+
+    static class AppUpdater
+    {
+        public const string CurrentVersion = "2.1.0";
+        public const string GitHubRepo = "mohammad-ahw/max";
+
+        static readonly object Sync = new object();
+        static UpdateState state = UpdateState.Idle;
+        static string latestVersion = "";
+        static string downloadUrl = "";
+        static string downloadedZipPath = "";
+        static int progressPercent = 0;
+        static string errorMessage = "";
+        static bool checkInFlight = false;
+
+        public static UpdateState State { get { lock (Sync) return state; } }
+        public static string LatestVersion { get { lock (Sync) return latestVersion; } }
+        public static int ProgressPercent { get { lock (Sync) return progressPercent; } }
+        public static string ErrorMessage { get { lock (Sync) return errorMessage; } }
+
+        static void Log(string msg)
+        {
+            try
+            {
+                File.AppendAllText(
+                    System.IO.Path.Combine(DataStore.StateDir, "app.log"),
+                    DateTimeOffset.Now.ToString("o") + " [Updater] " + msg + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        static int[] ParseVersion(string v)
+        {
+            if (string.IsNullOrWhiteSpace(v)) return new int[] { 0, 0, 0 };
+            v = v.Trim().TrimStart('v', 'V');
+            int dash = v.IndexOf('-');
+            if (dash > 0) v = v.Substring(0, dash);
+            string[] parts = v.Split('.');
+            int[] nums = new int[3];
+            for (int i = 0; i < 3 && i < parts.Length; i++)
+            {
+                int n;
+                if (int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n))
+                    nums[i] = n;
+            }
+            return nums;
+        }
+
+        public static bool IsNewerVersion(string remote, string current)
+        {
+            int[] r = ParseVersion(remote);
+            int[] c = ParseVersion(current);
+            for (int i = 0; i < 3; i++)
+            {
+                if (r[i] > c[i]) return true;
+                if (r[i] < c[i]) return false;
+            }
+            return false;
+        }
+
+        static string FetchText(string url, string accept)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.Timeout = 10000;
+            req.ReadWriteTimeout = 10000;
+            req.UserAgent = "QuotaGuard-Updater/" + CurrentVersion;
+            if (!string.IsNullOrEmpty(accept)) req.Accept = accept;
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                return sr.ReadToEnd();
+            }
+        }
+
+        public static void CheckAsync(Action onChanged)
+        {
+            lock (Sync)
+            {
+                if (checkInFlight || state == UpdateState.Downloading || state == UpdateState.ReadyToInstall) return;
+                checkInFlight = true;
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var js = new JavaScriptSerializer();
+                    string foundVersion = "";
+                    string foundUrl = "";
+
+                    // 1) Primary: GitHub Releases latest endpoint
+                    try
+                    {
+                        string relJson = FetchText(
+                            "https://api.github.com/repos/" + GitHubRepo + "/releases/latest",
+                            "application/vnd.github+json");
+                        var rel = js.Deserialize<Dictionary<string, object>>(relJson);
+                        if (rel != null)
+                        {
+                            object tagObj;
+                            if (rel.TryGetValue("tag_name", out tagObj) && tagObj != null)
+                                foundVersion = tagObj.ToString().Trim().TrimStart('v', 'V');
+
+                            object assetsObj;
+                            if (rel.TryGetValue("assets", out assetsObj) && assetsObj is System.Collections.ArrayList)
+                            {
+                                var assets = (System.Collections.ArrayList)assetsObj;
+                                foreach (object a in assets)
+                                {
+                                    var ad = a as Dictionary<string, object>;
+                                    if (ad == null) continue;
+                                    object nameObj, urlObj;
+                                    if (ad.TryGetValue("name", out nameObj) && ad.TryGetValue("browser_download_url", out urlObj) &&
+                                        nameObj != null && urlObj != null &&
+                                        nameObj.ToString().EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        foundUrl = urlObj.ToString();
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (string.IsNullOrEmpty(foundUrl))
+                            {
+                                object zipObj;
+                                if (rel.TryGetValue("zipball_url", out zipObj) && zipObj != null)
+                                    foundUrl = zipObj.ToString();
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("Releases check skipped: " + ex.Message);
+                    }
+
+                    // 2) Fallback: raw plugin.json on main branch
+                    if (string.IsNullOrEmpty(foundVersion))
+                    {
+                        try
+                        {
+                            string rawJson = FetchText(
+                                "https://raw.githubusercontent.com/" + GitHubRepo + "/main/plugin/plugin.json",
+                                "application/json");
+                            var pj = js.Deserialize<Dictionary<string, object>>(rawJson);
+                            if (pj != null)
+                            {
+                                object verObj;
+                                if (pj.TryGetValue("version", out verObj) && verObj != null)
+                                {
+                                    foundVersion = verObj.ToString().Trim().TrimStart('v', 'V');
+                                    foundUrl = "https://github.com/" + GitHubRepo + "/archive/refs/heads/main.zip";
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log("Fallback main check skipped: " + ex.Message);
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(foundVersion) && !string.IsNullOrEmpty(foundUrl) &&
+                        IsNewerVersion(foundVersion, CurrentVersion))
+                    {
+                        lock (Sync)
+                        {
+                            latestVersion = foundVersion;
+                            downloadUrl = foundUrl;
+                            state = UpdateState.Available;
+                            errorMessage = "";
+                            progressPercent = 0;
+                        }
+                        if (onChanged != null) onChanged();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("Check error: " + ex.Message);
+                }
+                finally
+                {
+                    lock (Sync) checkInFlight = false;
+                }
+            });
+        }
+
+        public static void DownloadAsync(Action onChanged)
+        {
+            string url;
+            string ver;
+            lock (Sync)
+            {
+                if (state == UpdateState.Downloading || string.IsNullOrEmpty(downloadUrl)) return;
+                url = downloadUrl;
+                ver = latestVersion;
+                state = UpdateState.Downloading;
+                progressPercent = 0;
+                errorMessage = "";
+            }
+            if (onChanged != null) onChanged();
+
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate");
+            try { if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir); } catch { }
+            string zipPath = System.IO.Path.Combine(tempDir, "update-" + ver + ".zip");
+
+            var wc = new WebClient();
+            wc.Headers.Add("User-Agent", "QuotaGuard-Updater/" + CurrentVersion);
+            int lastReported = -1;
+
+            wc.DownloadProgressChanged += delegate(object s, DownloadProgressChangedEventArgs e)
+            {
+                int pct = e.ProgressPercentage;
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                if (pct == lastReported) return;
+                lastReported = pct;
+                lock (Sync) progressPercent = pct;
+                if (onChanged != null) onChanged();
+            };
+
+            wc.DownloadFileCompleted += delegate(object s, System.ComponentModel.AsyncCompletedEventArgs e)
+            {
+                wc.Dispose();
+                if (e.Error != null || e.Cancelled)
+                {
+                    string msg = e.Error != null ? e.Error.Message : "Canceled";
+                    Log("Download failed: " + msg);
+                    lock (Sync)
+                    {
+                        state = UpdateState.Error;
+                        errorMessage = msg;
+                    }
+                    if (onChanged != null) onChanged();
+                    return;
+                }
+
+                try
+                {
+                    var fi = new FileInfo(zipPath);
+                    if (!fi.Exists || fi.Length < 1024)
+                        throw new Exception("Downloaded package is empty or invalid.");
+
+                    lock (Sync)
+                    {
+                        downloadedZipPath = zipPath;
+                        progressPercent = 100;
+                        state = UpdateState.ReadyToInstall;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("Verify failed: " + ex.Message);
+                    lock (Sync)
+                    {
+                        state = UpdateState.Error;
+                        errorMessage = ex.Message;
+                    }
+                }
+                if (onChanged != null) onChanged();
+            };
+
+            try
+            {
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+                wc.DownloadFileAsync(new Uri(url), zipPath);
+            }
+            catch (Exception ex)
+            {
+                wc.Dispose();
+                Log("Start download failed: " + ex.Message);
+                lock (Sync)
+                {
+                    state = UpdateState.Error;
+                    errorMessage = ex.Message;
+                }
+                if (onChanged != null) onChanged();
+            }
+        }
+
+        public static void InstallAndRestart(Action onBeforeExit)
+        {
+            string zipPath;
+            lock (Sync)
+            {
+                if (state != UpdateState.ReadyToInstall || string.IsNullOrEmpty(downloadedZipPath)) return;
+                zipPath = downloadedZipPath;
+            }
+
+            try
+            {
+                string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate");
+                string scriptPath = System.IO.Path.Combine(tempDir, "apply-update.ps1");
+                string installDir = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                int pid = Process.GetCurrentProcess().Id;
+
+                string ps =
+                    "param([string]$ZipPath, [string]$DestDir, [int]$ParentPid)\r\n" +
+                    "$ErrorActionPreference = 'SilentlyContinue'\r\n" +
+                    "$deadline = (Get-Date).AddSeconds(15)\r\n" +
+                    "while ((Get-Date) -lt $deadline) {\r\n" +
+                    "  if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }\r\n" +
+                    "  Start-Sleep -Milliseconds 300\r\n" +
+                    "}\r\n" +
+                    "Stop-Process -Name 'QuotaGuard' -Force -ErrorAction SilentlyContinue\r\n" +
+                    "Start-Sleep -Milliseconds 400\r\n" +
+                    "$extractDir = Join-Path (Split-Path $ZipPath -Parent) 'extracted'\r\n" +
+                    "if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }\r\n" +
+                    "New-Item -ItemType Directory -Path $extractDir -Force | Out-Null\r\n" +
+                    "Add-Type -AssemblyName System.IO.Compression.FileSystem\r\n" +
+                    "[System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $extractDir)\r\n" +
+                    "$srcExe = Get-ChildItem -Path $extractDir -Filter 'QuotaGuard.exe' -Recurse | Select-Object -First 1\r\n" +
+                    "$srcCs  = Get-ChildItem -Path $extractDir -Filter 'QuotaGuard.cs' -Recurse | Select-Object -First 1\r\n" +
+                    "if ($srcExe) {\r\n" +
+                    "  $srcDir = $srcExe.DirectoryName\r\n" +
+                    "  Copy-Item (Join-Path $srcDir 'QuotaGuard.exe') (Join-Path $DestDir 'QuotaGuard.exe') -Force\r\n" +
+                    "  if (Test-Path (Join-Path $srcDir 'QuotaGuardHook.exe')) { Copy-Item (Join-Path $srcDir 'QuotaGuardHook.exe') (Join-Path $DestDir 'QuotaGuardHook.exe') -Force }\r\n" +
+                    "} elseif ($srcCs) {\r\n" +
+                    "  $srcDir = $srcCs.DirectoryName\r\n" +
+                    "  $csc = Join-Path $env:SystemRoot 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'\r\n" +
+                    "  if (-not (Test-Path $csc)) { $csc = Join-Path $env:SystemRoot 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }\r\n" +
+                    "  if (Test-Path $csc) {\r\n" +
+                    "    $fw = Split-Path $csc -Parent\r\n" +
+                    "    $iconArgs = @()\r\n" +
+                    "    $ico = Join-Path $srcDir 'maks.ico'\r\n" +
+                    "    if (Test-Path $ico) { $iconArgs = @('/win32icon:' + $ico) }\r\n" +
+                    "    & $csc /nologo @iconArgs ('/resource:' + (Join-Path $srcDir 'AlertCard.xaml') + ',AlertCard.xaml') ('/resource:' + (Join-Path $srcDir 'DashboardWindow.xaml') + ',DashboardWindow.xaml') /target:winexe /codepage:65001 ('/lib:' + (Join-Path $fw 'WPF')) /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll ('/out:' + (Join-Path $DestDir 'QuotaGuard.next.exe')) (Join-Path $srcDir 'QuotaGuard.cs')\r\n" +
+                    "    if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $DestDir 'QuotaGuard.next.exe'))) {\r\n" +
+                    "      Move-Item (Join-Path $DestDir 'QuotaGuard.next.exe') (Join-Path $DestDir 'QuotaGuard.exe') -Force\r\n" +
+                    "    }\r\n" +
+                    "    $hookCs = Join-Path $srcDir 'QuotaGuardHook.cs'\r\n" +
+                    "    if (Test-Path $hookCs) {\r\n" +
+                    "      & $csc /nologo /target:exe /codepage:65001 /r:System.Web.Extensions.dll ('/out:' + (Join-Path $DestDir 'QuotaGuardHook.next.exe')) $hookCs\r\n" +
+                    "      if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $DestDir 'QuotaGuardHook.next.exe'))) {\r\n" +
+                    "        Move-Item (Join-Path $DestDir 'QuotaGuardHook.next.exe') (Join-Path $DestDir 'QuotaGuardHook.exe') -Force\r\n" +
+                    "      }\r\n" +
+                    "    }\r\n" +
+                    "  }\r\n" +
+                    "}\r\n" +
+                    "if ($srcDir) {\r\n" +
+                    "  foreach ($f in @('plugin.json','hooks.json','quota-guard.ps1','Code.gs')) {\r\n" +
+                    "    $sf = Join-Path $srcDir $f\r\n" +
+                    "    if (Test-Path $sf) { Copy-Item $sf (Join-Path $DestDir $f) -Force }\r\n" +
+                    "  }\r\n" +
+                    "  $sFonts = Join-Path $srcDir 'fonts'\r\n" +
+                    "  if (Test-Path $sFonts) {\r\n" +
+                    "    $dFonts = Join-Path $DestDir 'fonts'\r\n" +
+                    "    New-Item -ItemType Directory -Path $dFonts -Force | Out-Null\r\n" +
+                    "    Copy-Item (Join-Path $sFonts '*') $dFonts -Force\r\n" +
+                    "  }\r\n" +
+                    "}\r\n" +
+                    "Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+                    "Remove-Item $ZipPath -Force -ErrorAction SilentlyContinue\r\n" +
+                    "$exe = Join-Path $DestDir 'QuotaGuard.exe'\r\n" +
+                    "if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList '--show' -WorkingDirectory $DestDir }\r\n";
+
+                File.WriteAllText(scriptPath, ps, new UTF8Encoding(false));
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\" -ZipPath \"" + zipPath + "\" -DestDir \"" + installDir + "\" -ParentPid " + pid,
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                Process.Start(psi);
+
+                if (onBeforeExit != null) onBeforeExit();
+            }
+            catch (Exception ex)
+            {
+                Log("Install failed: " + ex.Message);
+                lock (Sync)
+                {
+                    state = UpdateState.Error;
+                    errorMessage = ex.Message;
+                }
+            }
         }
     }
 }

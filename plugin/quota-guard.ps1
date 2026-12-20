@@ -46,6 +46,8 @@ function Test-Heavy([string]$Model) {
     if ([string]::IsNullOrWhiteSpace($Model)) { return $false }
     $name = $Model.ToLowerInvariant()
     if ($name -match 'flash|lite|haiku|sonar|placeholder|auto') { return $false }
+    # Gemini Helium defaults to High and uses >40% fewer output tokens than Hydrogen High; only Extra/xhigh is heavy.
+    if ($name -match 'helium') { return ($name -match '(^|[^a-z])(?:xhigh|extra)([^a-z]|$)') }
     if ($name -match '(^|[^a-z])(?:high|xhigh|extra|opus)([^a-z]|$)') { return $true }
     if ($name -match 'claude|sonnet') { return $true }
     if ($name -match '(?:^|[^a-z])(?:argon|carbon)(?:$|[^a-z])' -and $name -notmatch '(?:^|[^a-z])(?:low|medium)(?:$|[^a-z])') { return $true }
@@ -56,7 +58,7 @@ function Get-Family([string]$Model) {
     if ([string]::IsNullOrWhiteSpace($Model)) { return '' }
     $name = $Model.ToLowerInvariant()
     if ($name -match 'claude|sonnet|opus') { return 'claude' }
-    if ($name -match 'gemini|hydrogen|neon|argon|carbon|flash') { return 'gemini' }
+    if ($name -match 'gemini|helium|hydrogen|neon|argon|carbon|flash') { return 'gemini' }
     return 'other'
 }
 
@@ -459,6 +461,12 @@ try {
     $stopBytes = [long]$cfg.stopSizeKB * 1024L
     $warnSteps = [int]$cfg.warnSteps
     $warnTokens = [long]$cfg.warnTokens
+
+    # For the neon model, trigger the long-chat alarm earlier.
+    if ($model -match '(?i)neon') {
+        $warnBytes = [Math]::Max(1024L, [long]($warnBytes / 2))
+        $warnSteps = [Math]::Max(1, [int]($warnSteps / 2))
+    }
     $stopTokens = [long]$cfg.stopTokens
 
     # آستانه‌های منطقی برای جلوگیری از هشدار بی‌مورد در چت‌های عادی و کوتاه

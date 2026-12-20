@@ -309,6 +309,19 @@
         </StackPanel>
 
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Name="BtnUpdate" Height="36" Padding="14,0" Margin="0,0,10,0" Cursor="Hand"
+                  Background="#421E75" Foreground="White" BorderBrush="#421E75" BorderThickness="1" FontSize="12"
+                  Visibility="Collapsed" ToolTip="بررسی و نصب نسخه جدید از گیت‌هاب">
+            <Button.Resources>
+              <Style TargetType="Border">
+                <Setter Property="CornerRadius" Value="18"/>
+              </Style>
+            </Button.Resources>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Name="UpdateDot" Width="7" Height="7" Fill="#34D399" VerticalAlignment="Center" Margin="0,1,7,0"/>
+              <TextBlock Name="UpdateBtnText" Text="آپدیت موجود است" FontSize="12" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
           <Button Name="BtnToggleStrict" Height="36" Padding="14,0" Margin="0,0,10,0" Cursor="Hand"
                   Background="White" Foreground="#2D2842" BorderBrush="#E6E8F2" BorderThickness="1" FontSize="12">
             <Button.Resources>
