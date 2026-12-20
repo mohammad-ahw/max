@@ -613,8 +613,21 @@
                 </StackPanel>
               </Grid>
 
-              <TextBlock Text="ایمیل کاری" FontSize="12" Foreground="#64617A" Margin="0,2,0,4"/>
-              <TextBox Name="TxtWorkEmail" FlowDirection="LeftToRight" Padding="9,6" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,10"/>
+              <TextBlock Text="اکانت‌های مجاز برای ارسال گزارش به ادمین" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,2,0,3"/>
+              <TextBlock Text="فقط گزارش این اکانت‌ها (ایمیل یا @domain.com) به ادمین ارسال می‌شود تا اکانت‌های شخصی قاطی نشوند. اگر خالی باشد، همه ارسال می‌شوند." FontSize="10.5" Foreground="#7A778F" TextWrapping="Wrap" Margin="0,0,0,6"/>
+              <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox Name="TxtWorkEmail" Grid.Column="0" FlowDirection="LeftToRight" Padding="9,6" FontSize="12.5" BorderBrush="#D8DCF0"/>
+                <Button Name="BtnAddWorkEmail" Grid.Column="1" Content="افزودن" Cursor="Hand" Height="32" Padding="12,0" Margin="6,0,0,0"
+                        Background="#421E75" Foreground="White" BorderThickness="0" FontSize="11.5" FontWeight="SemiBold"/>
+                <Button Name="BtnAddActiveWorkEmail" Grid.Column="2" Content="اکانت فعلی" Cursor="Hand" Height="32" Padding="10,0" Margin="6,0,0,0"
+                        Background="#F4F3FD" Foreground="#421E75" BorderBrush="#DFDCF9" BorderThickness="1" FontSize="11.5" FontWeight="SemiBold"/>
+              </Grid>
+              <WrapPanel Name="WorkEmailChipsPanel" Orientation="Horizontal" Margin="0,0,0,10"/>
 
               <TextBlock Text="لینک همگام‌سازی" FontSize="12" Foreground="#64617A" Margin="0,2,0,4"/>
               <TextBox Name="TxtSyncUrl" FlowDirection="LeftToRight" Padding="9,6" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,10"/>
@@ -755,6 +768,30 @@
               <Button Name="BtnGoToSyncSetup" Grid.Column="1" Content="تنظیمات" Cursor="Hand" Height="28" Padding="12,0"
                       Background="#421E75" Foreground="White" BorderThickness="0" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </Grid>
+          </Border>
+
+          <!-- Admin Multi-Account Filter Card -->
+          <Border Name="AdminFilterCard" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="12" Padding="14,11" Margin="0,0,0,12">
+            <StackPanel>
+              <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="اکانت‌های انتخابی برای نمایش گزارش ادمین" FontSize="12" FontWeight="Bold" Foreground="#1C0D31" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Text="خالی = نمایش همه اکانت‌ها" FontSize="10.5" Foreground="#7A778F" VerticalAlignment="Center"/>
+              </Grid>
+              <Grid Margin="0,0,0,4">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBox Name="TxtAdminFilterEmail" Grid.Column="0" FlowDirection="LeftToRight" Padding="9,5" FontSize="12" BorderBrush="#D8DCF0"/>
+                <Button Name="BtnAddAdminFilterEmail" Grid.Column="1" Content="افزودن اکانت" Cursor="Hand" Height="30" Padding="12,0" Margin="6,0,0,0"
+                        Background="#421E75" Foreground="White" BorderThickness="0" FontSize="11.5" FontWeight="SemiBold"/>
+              </Grid>
+              <WrapPanel Name="AdminFilterChipsPanel" Orientation="Horizontal" Margin="0,4,0,0"/>
+            </StackPanel>
           </Border>
 
           <!-- Compact Team KPIs -->

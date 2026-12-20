@@ -87,6 +87,7 @@ namespace QuotaGuard
         public string userName = "";
         public string machineId = Environment.MachineName;
         public string workEmail = "";
+        public string adminAccountsFilter = "";
         public string syncUrl = "";
         public bool adminUnlocked = false;
         public bool adminNotifyOthers = false;
@@ -302,6 +303,7 @@ namespace QuotaGuard
                         cfg.userName = GetStr(dict, "userName", cfg.userName);
                         cfg.machineId = GetStr(dict, "machineId", cfg.machineId);
                         cfg.workEmail = GetStr(dict, "workEmail", cfg.workEmail);
+                        cfg.adminAccountsFilter = GetStr(dict, "adminAccountsFilter", cfg.adminAccountsFilter);
                         cfg.syncUrl = GetStr(dict, "syncUrl", cfg.syncUrl);
                         cfg.adminUnlocked = GetBool(dict, "adminUnlocked", cfg.adminUnlocked);
                         cfg.adminNotifyOthers = GetBool(dict, "adminNotifyOthers", cfg.adminNotifyOthers);
@@ -340,6 +342,7 @@ namespace QuotaGuard
                     { "userName", cfg.userName ?? "" },
                     { "machineId", string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId },
                     { "workEmail", cfg.workEmail ?? "" },
+                    { "adminAccountsFilter", cfg.adminAccountsFilter ?? "" },
                     { "syncUrl", cfg.syncUrl ?? "" },
                     { "adminUnlocked", cfg.adminUnlocked },
                     { "adminNotifyOthers", cfg.adminNotifyOthers },
@@ -519,6 +522,28 @@ namespace QuotaGuard
                 return true;
             }
             catch { return false; }
+        }
+
+        public static List<string> ParseAccountList(string raw)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] parts = raw.Split(new[] { ',', ';', ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string p = parts[i].Trim().ToLowerInvariant();
+                if (p.Length == 0 || seen.Contains(p)) continue;
+                seen.Add(p);
+                result.Add(p);
+            }
+            return result;
+        }
+
+        public static string JoinAccountList(List<string> list)
+        {
+            if (list == null || list.Count == 0) return "";
+            return string.Join(", ", list.ToArray());
         }
 
         public static bool IsWorkAccount(string activeEmail, string workEmailFilter)
@@ -3957,6 +3982,12 @@ namespace QuotaGuard
         readonly TextBox txtUserName;
         readonly TextBox txtMachineId;
         readonly TextBox txtWorkEmail;
+        readonly Button btnAddWorkEmail;
+        readonly Button btnAddActiveWorkEmail;
+        readonly WrapPanel workEmailChipsPanel;
+        readonly TextBox txtAdminFilterEmail;
+        readonly Button btnAddAdminFilterEmail;
+        readonly WrapPanel adminFilterChipsPanel;
         readonly TextBox txtSyncUrl;
         readonly CheckBox chkStrictMode;
         readonly CheckBox chkShowPopups;
@@ -4116,6 +4147,12 @@ namespace QuotaGuard
             txtUserName = (TextBox)root.FindName("TxtUserName");
             txtMachineId = (TextBox)root.FindName("TxtMachineId");
             txtWorkEmail = (TextBox)root.FindName("TxtWorkEmail");
+            btnAddWorkEmail = (Button)root.FindName("BtnAddWorkEmail");
+            btnAddActiveWorkEmail = (Button)root.FindName("BtnAddActiveWorkEmail");
+            workEmailChipsPanel = (WrapPanel)root.FindName("WorkEmailChipsPanel");
+            txtAdminFilterEmail = (TextBox)root.FindName("TxtAdminFilterEmail");
+            btnAddAdminFilterEmail = (Button)root.FindName("BtnAddAdminFilterEmail");
+            adminFilterChipsPanel = (WrapPanel)root.FindName("AdminFilterChipsPanel");
             txtSyncUrl = (TextBox)root.FindName("TxtSyncUrl");
             chkStrictMode = (CheckBox)root.FindName("ChkStrictMode");
             chkShowPopups = (CheckBox)root.FindName("ChkShowPopups");
@@ -4147,6 +4184,24 @@ namespace QuotaGuard
             {
                 btnUpdate.Click += delegate { HandleUpdateButtonClick(); };
                 RefreshUpdateButton();
+            }
+
+            if (btnAddWorkEmail != null) btnAddWorkEmail.Click += delegate { AddWorkEmailFromInput(); };
+            if (btnAddActiveWorkEmail != null) btnAddActiveWorkEmail.Click += delegate { AddActiveWorkEmail(); };
+            if (txtWorkEmail != null)
+            {
+                txtWorkEmail.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Enter) { e.Handled = true; AddWorkEmailFromInput(); }
+                };
+            }
+            if (btnAddAdminFilterEmail != null) btnAddAdminFilterEmail.Click += delegate { AddAdminFilterEmailFromInput(); };
+            if (txtAdminFilterEmail != null)
+            {
+                txtAdminFilterEmail.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Enter) { e.Handled = true; AddAdminFilterEmailFromInput(); }
+                };
             }
 
             if (overviewScroll != null)
@@ -4955,22 +5010,24 @@ namespace QuotaGuard
                     adminChats = localChatsAll;
                 }
 
-                if (hasWorkFilter)
+                bool hasAdminFilter = !string.IsNullOrWhiteSpace(cfg.adminAccountsFilter);
+                if (hasAdminFilter)
                 {
-                    var workOnly = new List<ConversationInfo>();
+                    var filteredChats = new List<ConversationInfo>();
                     long fTok = 0, fHeavy = 0;
                     var fUserKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var c in adminChats)
                     {
-                        if (string.IsNullOrWhiteSpace(c.AccountEmail) || DataStore.IsWorkAccount(c.AccountEmail, cfg.workEmail))
+                        if (DataStore.IsWorkAccount(c.AccountEmail, cfg.adminAccountsFilter))
                         {
-                            workOnly.Add(c);
-                            fTok += c.LastTokens;
-                            if (c.IsHeavy) fHeavy += c.LastTokens;
+                            filteredChats.Add(c);
+                            long eff = c.EffectiveTokens;
+                            fTok += eff;
+                            if (c.IsHeavy) fHeavy += eff;
                             fUserKeys.Add((c.UserName ?? "") + "@" + (c.MachineId ?? ""));
                         }
                     }
-                    adminChats = workOnly;
+                    adminChats = filteredChats;
                     teamTokens = fTok;
                     teamHeavyTokens = fHeavy;
                     var filteredUsers = new List<TeamUserSummary>();
@@ -4980,11 +5037,12 @@ namespace QuotaGuard
                         if (fUserKeys.Contains(uk)) filteredUsers.Add(u);
                     }
                     users = filteredUsers;
-                    adminFilterHint.Text = "فیلتر ایمیل: " + cfg.workEmail.Trim() + " · روی هر کاربر کلیک کنید";
+                    var filterCount = DataStore.ParseAccountList(cfg.adminAccountsFilter).Count;
+                    adminFilterHint.Text = "فیلتر ادمین: " + DataStore.FormatNumber(filterCount) + " اکانت · روی هر کاربر کلیک کنید";
                 }
                 else
                 {
-                    adminFilterHint.Text = "روی هر کاربر کلیک کنید";
+                    adminFilterHint.Text = "همه اکانت‌ها · روی هر کاربر کلیک کنید";
                 }
 
                 adminKpiUsers.Text = DataStore.FormatNumber(users.Count);
@@ -4993,6 +5051,7 @@ namespace QuotaGuard
                 adminKpiHeavy.Text = DataStore.FormatPercent(teamHeavyPct);
                 adminKpiAlerts.Text = DataStore.FormatNumber(teamAlerts);
 
+                RenderAccountChips(adminFilterChipsPanel, DataStore.ParseAccountList(cfg.adminAccountsFilter), RemoveAdminFilterEmail, detectedTheme);
                 RenderAdminAccountQuotas(adminChats, cfg, detectedTheme);
                 RenderExpandableAdminUsers(users, adminChats, cfg);
             }
@@ -5664,8 +5723,39 @@ namespace QuotaGuard
             }
 
             adminAccountsCard.Visibility = Visibility.Visible;
+            var sortedAccounts = new List<KeyValuePair<string, List<ConversationInfo>>>(byAcc);
+            sortedAccounts.Sort(delegate(KeyValuePair<string, List<ConversationInfo>> a, KeyValuePair<string, List<ConversationInfo>> b)
+            {
+                long aW = 0, bW = 0, a5 = 0, b5 = 0;
+                foreach (var c in a.Value)
+                {
+                    long eff = c.EffectiveTokens;
+                    if (c.UpdatedAt >= cutoff5h) a5 += eff;
+                    if (c.UpdatedAt >= cutoff7d)
+                    {
+                        DayOfWeek dow = c.UpdatedAt.ToLocalTime().DayOfWeek;
+                        if (dow == DayOfWeek.Saturday || dow == DayOfWeek.Sunday || dow == DayOfWeek.Monday || dow == DayOfWeek.Tuesday || dow == DayOfWeek.Wednesday)
+                            aW += eff;
+                    }
+                }
+                foreach (var c in b.Value)
+                {
+                    long eff = c.EffectiveTokens;
+                    if (c.UpdatedAt >= cutoff5h) b5 += eff;
+                    if (c.UpdatedAt >= cutoff7d)
+                    {
+                        DayOfWeek dow = c.UpdatedAt.ToLocalTime().DayOfWeek;
+                        if (dow == DayOfWeek.Saturday || dow == DayOfWeek.Sunday || dow == DayOfWeek.Monday || dow == DayOfWeek.Tuesday || dow == DayOfWeek.Wednesday)
+                            bW += eff;
+                    }
+                }
+                int cmp = bW.CompareTo(aW);
+                if (cmp != 0) return cmp;
+                return b5.CompareTo(a5);
+            });
+
             int idx = 0;
-            foreach (var kv in byAcc)
+            foreach (var kv in sortedAccounts)
             {
                 if (idx > 0)
                 {
@@ -6929,7 +7019,8 @@ namespace QuotaGuard
         {
             txtUserName.Text = cfg.userName ?? "";
             txtMachineId.Text = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
-            txtWorkEmail.Text = cfg.workEmail ?? "";
+            txtWorkEmail.Text = "";
+            RenderAccountChips(workEmailChipsPanel, DataStore.ParseAccountList(cfg.workEmail), RemoveWorkEmail, ThemeEngine.Detect());
             txtSyncUrl.Text = cfg.syncUrl ?? "";
             chkStrictMode.IsChecked = cfg.strictMode;
             chkShowPopups.IsChecked = cfg.showPopups;
@@ -7051,7 +7142,15 @@ namespace QuotaGuard
             var cfg = DataStore.LoadConfig();
             if (!string.IsNullOrWhiteSpace(txtUserName.Text)) cfg.userName = txtUserName.Text.Trim();
             if (!string.IsNullOrWhiteSpace(txtMachineId.Text)) cfg.machineId = txtMachineId.Text.Trim();
-            cfg.workEmail = (txtWorkEmail.Text ?? "").Trim();
+            var existingWork = DataStore.ParseAccountList(cfg.workEmail);
+            var typedWork = DataStore.ParseAccountList(txtWorkEmail.Text ?? "");
+            foreach (var tw in typedWork)
+            {
+                if (!existingWork.Contains(tw)) existingWork.Add(tw);
+            }
+            cfg.workEmail = DataStore.JoinAccountList(existingWork);
+            txtWorkEmail.Text = "";
+            RenderAccountChips(workEmailChipsPanel, existingWork, RemoveWorkEmail, ThemeEngine.Detect());
             cfg.syncUrl = (txtSyncUrl.Text ?? "").Trim();
             cfg.strictMode = chkStrictMode.IsChecked == true;
             cfg.showPopups = chkShowPopups.IsChecked == true;
@@ -7141,6 +7240,143 @@ namespace QuotaGuard
             rtb.Render(dv);
             rtb.Freeze();
             return rtb;
+        }
+
+        void AddWorkEmailFromInput()
+        {
+            if (txtWorkEmail == null) return;
+            var toAdd = DataStore.ParseAccountList(txtWorkEmail.Text ?? "");
+            if (toAdd.Count == 0) return;
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.workEmail);
+            bool changed = false;
+            foreach (var item in toAdd)
+            {
+                if (!list.Contains(item)) { list.Add(item); changed = true; }
+            }
+            txtWorkEmail.Text = "";
+            if (changed)
+            {
+                cfg.workEmail = DataStore.JoinAccountList(list);
+                DataStore.SaveConfig(cfg);
+            }
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
+            RefreshData();
+        }
+
+        void AddActiveWorkEmail()
+        {
+            string active = (DataStore.GetActiveAntigravityEmail() ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(active))
+            {
+                if (syncStatusMsg != null) syncStatusMsg.Text = "اکانت فعلی شناسایی نشد.";
+                return;
+            }
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.workEmail);
+            if (!list.Contains(active))
+            {
+                list.Add(active);
+                cfg.workEmail = DataStore.JoinAccountList(list);
+                DataStore.SaveConfig(cfg);
+            }
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
+            RefreshData();
+        }
+
+        void RemoveWorkEmail(string email)
+        {
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.workEmail);
+            list.RemoveAll(delegate(string x) { return string.Equals(x, email, StringComparison.OrdinalIgnoreCase); });
+            cfg.workEmail = DataStore.JoinAccountList(list);
+            DataStore.SaveConfig(cfg);
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
+            RefreshData();
+        }
+
+        void AddAdminFilterEmailFromInput()
+        {
+            if (txtAdminFilterEmail == null) return;
+            var toAdd = DataStore.ParseAccountList(txtAdminFilterEmail.Text ?? "");
+            if (toAdd.Count == 0) return;
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.adminAccountsFilter);
+            bool changed = false;
+            foreach (var item in toAdd)
+            {
+                if (!list.Contains(item)) { list.Add(item); changed = true; }
+            }
+            txtAdminFilterEmail.Text = "";
+            if (changed)
+            {
+                cfg.adminAccountsFilter = DataStore.JoinAccountList(list);
+                DataStore.SaveConfig(cfg);
+            }
+            RefreshData();
+        }
+
+        void RemoveAdminFilterEmail(string email)
+        {
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.adminAccountsFilter);
+            list.RemoveAll(delegate(string x) { return string.Equals(x, email, StringComparison.OrdinalIgnoreCase); });
+            cfg.adminAccountsFilter = DataStore.JoinAccountList(list);
+            DataStore.SaveConfig(cfg);
+            RefreshData();
+        }
+
+        void RenderAccountChips(WrapPanel panel, List<string> items, Action<string> onRemove, ThemePalette pal)
+        {
+            if (panel == null) return;
+            panel.Children.Clear();
+            if (items == null || items.Count == 0) return;
+
+            var bg = new SolidColorBrush(pal != null && pal.IsDark ? Color.FromRgb(49, 41, 74) : Color.FromRgb(244, 243, 253));
+            var bd = new SolidColorBrush(pal != null && pal.IsDark ? Color.FromRgb(78, 63, 118) : Color.FromRgb(223, 220, 249));
+            var fg = new SolidColorBrush(pal != null ? pal.Accent : Color.FromRgb(66, 30, 117));
+
+            foreach (var item in items)
+            {
+                string captured = item;
+                var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                row.Children.Add(new TextBlock
+                {
+                    Text = captured,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = fg,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var removeBtn = new Button
+                {
+                    Content = "×",
+                    Cursor = Cursors.Hand,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28)),
+                    FontSize = 13,
+                    FontWeight = FontWeights.Bold,
+                    Padding = new Thickness(6, 0, 2, 0),
+                    Margin = new Thickness(2, -1, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "حذف"
+                };
+                removeBtn.Click += delegate { if (onRemove != null) onRemove(captured); };
+                row.Children.Add(removeBtn);
+
+                panel.Children.Add(new Border
+                {
+                    Background = bg,
+                    BorderBrush = bd,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(10, 3, 6, 3),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Child = row
+                });
+            }
         }
 
         public void RefreshUpdateButton()
@@ -7242,7 +7478,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.1.0";
+        public const string CurrentVersion = "2.2.0";
         public const string GitHubRepo = "mohammad-ahw/max";
 
         static readonly object Sync = new object();
