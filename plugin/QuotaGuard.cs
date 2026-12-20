@@ -1247,7 +1247,9 @@ namespace QuotaGuard
             worker.Name = "QuotaGuardPipe";
             worker.Start();
 
-            if (showOnStart) OpenDashboard();
+            bool firstRun = string.IsNullOrWhiteSpace(DataStore.LoadConfig().userName);
+            bool justUpdated = AppUpdater.HasPendingSuccessNotice();
+            if (showOnStart || firstRun || justUpdated) OpenDashboard();
 
             // Check GitHub for a newer release on every launch.
             AppUpdater.CheckAsync(delegate
@@ -3863,6 +3865,11 @@ namespace QuotaGuard
         readonly Grid onboardingOverlay;
         readonly TextBox txtOnboardName;
         readonly TextBox txtOnboardWorkEmail;
+        readonly Button btnOnboardAddEmail;
+        readonly Button btnOnboardAddActive;
+        readonly WrapPanel onboardEmailChipsPanel;
+        readonly List<string> onboardEmails = new List<string>();
+        bool onboardInitialized = false;
         readonly TextBox txtOnboardMachine;
         readonly TextBox txtOnboardSyncUrl;
         readonly TextBlock onboardError;
@@ -3923,6 +3930,31 @@ namespace QuotaGuard
         readonly Button btnUpdate;
         readonly Ellipse updateDot;
         readonly TextBlock updateBtnText;
+        readonly Grid mainShell;
+        readonly Grid updateOverlay;
+        readonly Border updateCard;
+        readonly ScaleTransform updateCardScale;
+        readonly Ellipse updateIconPulse;
+        readonly ScaleTransform updatePulseScale;
+        readonly Ellipse updateSpinnerRing;
+        readonly RotateTransform updateSpinnerRotate;
+        readonly Border updateIconBg;
+        readonly System.Windows.Shapes.Path updateIconDownload;
+        readonly System.Windows.Shapes.Path updateIconCheck;
+        readonly Border updateVersionPill;
+        readonly TextBlock updateOverlayVersion;
+        readonly TextBlock updateOverlayTitle;
+        readonly TextBlock updateOverlayDesc;
+        readonly StackPanel updateProgressWrap;
+        readonly TextBlock updateProgressPct;
+        readonly ProgressBar updateProgressBar;
+        readonly Button btnOverlayUpdate;
+        readonly TextBlock updateOverlayStatus;
+        bool showingUpdateSuccess = false;
+        bool updateOverlayShown = false;
+        bool updateSpinnerActive = false;
+        bool updatePulseActive = false;
+        DispatcherTimer updateSuccessTimer;
         bool? lastStrictUiState;
         bool? lastSnoozeUiState;
         readonly Border syncSetupBanner;
@@ -4040,6 +4072,9 @@ namespace QuotaGuard
             onboardingOverlay = (Grid)root.FindName("OnboardingOverlay");
             txtOnboardName = (TextBox)root.FindName("TxtOnboardName");
             txtOnboardWorkEmail = (TextBox)root.FindName("TxtOnboardWorkEmail");
+            btnOnboardAddEmail = (Button)root.FindName("BtnOnboardAddEmail");
+            btnOnboardAddActive = (Button)root.FindName("BtnOnboardAddActive");
+            onboardEmailChipsPanel = (WrapPanel)root.FindName("OnboardEmailChipsPanel");
             txtOnboardMachine = (TextBox)root.FindName("TxtOnboardMachine");
             txtOnboardSyncUrl = (TextBox)root.FindName("TxtOnboardSyncUrl");
             onboardError = (TextBlock)root.FindName("OnboardError");
@@ -4092,6 +4127,26 @@ namespace QuotaGuard
             btnUpdate = (Button)root.FindName("BtnUpdate");
             updateDot = (Ellipse)root.FindName("UpdateDot");
             updateBtnText = (TextBlock)root.FindName("UpdateBtnText");
+            mainShell = (Grid)root.FindName("MainShell");
+            updateOverlay = (Grid)root.FindName("UpdateOverlay");
+            updateCard = (Border)root.FindName("UpdateCard");
+            updateCardScale = updateCard != null ? updateCard.RenderTransform as ScaleTransform : null;
+            updateIconPulse = (Ellipse)root.FindName("UpdateIconPulse");
+            updatePulseScale = updateIconPulse != null ? updateIconPulse.RenderTransform as ScaleTransform : null;
+            updateSpinnerRing = (Ellipse)root.FindName("UpdateSpinnerRing");
+            updateSpinnerRotate = updateSpinnerRing != null ? updateSpinnerRing.RenderTransform as RotateTransform : null;
+            updateIconBg = (Border)root.FindName("UpdateIconBg");
+            updateIconDownload = (System.Windows.Shapes.Path)root.FindName("UpdateIconDownload");
+            updateIconCheck = (System.Windows.Shapes.Path)root.FindName("UpdateIconCheck");
+            updateVersionPill = (Border)root.FindName("UpdateVersionPill");
+            updateOverlayVersion = (TextBlock)root.FindName("UpdateOverlayVersion");
+            updateOverlayTitle = (TextBlock)root.FindName("UpdateOverlayTitle");
+            updateOverlayDesc = (TextBlock)root.FindName("UpdateOverlayDesc");
+            updateProgressWrap = (StackPanel)root.FindName("UpdateProgressWrap");
+            updateProgressPct = (TextBlock)root.FindName("UpdateProgressPct");
+            updateProgressBar = (ProgressBar)root.FindName("UpdateProgressBar");
+            btnOverlayUpdate = (Button)root.FindName("BtnOverlayUpdate");
+            updateOverlayStatus = (TextBlock)root.FindName("UpdateOverlayStatus");
             syncSetupBanner = (Border)root.FindName("SyncSetupBanner");
 
             kpiStatusLabel = (TextBlock)root.FindName("KpiStatusLabel");
@@ -4183,6 +4238,21 @@ namespace QuotaGuard
             if (btnUpdate != null)
             {
                 btnUpdate.Click += delegate { HandleUpdateButtonClick(); };
+            }
+            if (btnOverlayUpdate != null)
+            {
+                btnOverlayUpdate.Click += delegate
+                {
+                    if (showingUpdateSuccess) { HideUpdateOverlay(); return; }
+                    HandleUpdateButtonClick();
+                };
+            }
+            if (AppUpdater.ConsumeSuccessNotice())
+            {
+                ShowUpdateSuccessOverlay();
+            }
+            else
+            {
                 RefreshUpdateButton();
             }
 
@@ -4344,6 +4414,16 @@ namespace QuotaGuard
             btnPresetBalanced.Click += delegate { ApplyPreset("balanced"); };
             btnPresetSaver.Click += delegate { ApplyPreset("saver"); };
 
+            if (btnOnboardAddEmail != null) btnOnboardAddEmail.Click += delegate { AddOnboardEmailFromInput(); };
+            if (btnOnboardAddActive != null) btnOnboardAddActive.Click += delegate { AddActiveOnboardEmail(); };
+            if (txtOnboardWorkEmail != null)
+            {
+                txtOnboardWorkEmail.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Enter) { e.Handled = true; AddOnboardEmailFromInput(); }
+                };
+            }
+
             ((Button)root.FindName("BtnOnboardSave")).Click += delegate
             {
                 string name = (txtOnboardName.Text ?? "").Trim();
@@ -4352,14 +4432,20 @@ namespace QuotaGuard
                     onboardError.Text = "نام خود را وارد کنید.";
                     return;
                 }
+                var typedEmails = DataStore.ParseAccountList(txtOnboardWorkEmail.Text ?? "");
+                foreach (var em in typedEmails)
+                {
+                    if (!onboardEmails.Contains(em)) onboardEmails.Add(em);
+                }
                 var cfg = DataStore.LoadConfig();
                 cfg.userName = name;
-                cfg.workEmail = (txtOnboardWorkEmail.Text ?? "").Trim();
+                cfg.workEmail = DataStore.JoinAccountList(onboardEmails);
                 string mach = (txtOnboardMachine.Text ?? "").Trim();
                 cfg.machineId = string.IsNullOrWhiteSpace(mach) ? Environment.MachineName : mach;
                 cfg.syncUrl = (txtOnboardSyncUrl.Text ?? "").Trim();
                 DataStore.SaveConfig(cfg);
                 settingsLoaded = false;
+                onboardInitialized = false;
                 onboardingOverlay.Visibility = Visibility.Collapsed;
                 RefreshData();
                 if (!string.IsNullOrWhiteSpace(cfg.syncUrl) && cfg.adminUnlocked) SyncWithCloud(true);
@@ -4609,13 +4695,21 @@ namespace QuotaGuard
 
             if (string.IsNullOrWhiteSpace(cfg.userName))
             {
-                txtOnboardMachine.Text = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
-                txtOnboardWorkEmail.Text = cfg.workEmail ?? "";
-                txtOnboardSyncUrl.Text = cfg.syncUrl ?? "";
+                if (!onboardInitialized)
+                {
+                    onboardInitialized = true;
+                    txtOnboardMachine.Text = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
+                    txtOnboardWorkEmail.Text = "";
+                    txtOnboardSyncUrl.Text = cfg.syncUrl ?? "";
+                    onboardEmails.Clear();
+                    onboardEmails.AddRange(DataStore.ParseAccountList(cfg.workEmail));
+                    RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+                }
                 onboardingOverlay.Visibility = Visibility.Visible;
             }
             else
             {
+                onboardInitialized = false;
                 onboardingOverlay.Visibility = Visibility.Collapsed;
             }
 
@@ -7242,6 +7336,37 @@ namespace QuotaGuard
             return rtb;
         }
 
+        void AddOnboardEmailFromInput()
+        {
+            if (txtOnboardWorkEmail == null) return;
+            var toAdd = DataStore.ParseAccountList(txtOnboardWorkEmail.Text ?? "");
+            foreach (var item in toAdd)
+            {
+                if (!onboardEmails.Contains(item)) onboardEmails.Add(item);
+            }
+            txtOnboardWorkEmail.Text = "";
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+        }
+
+        void AddActiveOnboardEmail()
+        {
+            string active = (DataStore.GetActiveAntigravityEmail() ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(active))
+            {
+                if (onboardError != null) onboardError.Text = "اکانت فعلی شناسایی نشد.";
+                return;
+            }
+            if (onboardError != null) onboardError.Text = "";
+            if (!onboardEmails.Contains(active)) onboardEmails.Add(active);
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+        }
+
+        void RemoveOnboardEmail(string email)
+        {
+            onboardEmails.RemoveAll(delegate(string x) { return string.Equals(x, email, StringComparison.OrdinalIgnoreCase); });
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+        }
+
         void AddWorkEmailFromInput()
         {
             if (txtWorkEmail == null) return;
@@ -7379,50 +7504,316 @@ namespace QuotaGuard
             }
         }
 
+        void SetBackdropBlur(bool active)
+        {
+            if (mainShell == null) return;
+            var blur = mainShell.Effect as BlurEffect;
+            if (active)
+            {
+                if (blur == null)
+                {
+                    blur = new BlurEffect { Radius = 0, KernelType = KernelType.Gaussian };
+                    mainShell.Effect = blur;
+                }
+                blur.BeginAnimation(BlurEffect.RadiusProperty,
+                    new DoubleAnimation(blur.Radius, 14, TimeSpan.FromMilliseconds(260))
+                    { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                mainShell.IsEnabled = false;
+            }
+            else
+            {
+                mainShell.IsEnabled = true;
+                if (blur != null)
+                {
+                    var anim = new DoubleAnimation(blur.Radius, 0, TimeSpan.FromMilliseconds(220))
+                    { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+                    anim.Completed += delegate { if (mainShell.IsEnabled) mainShell.Effect = null; };
+                    blur.BeginAnimation(BlurEffect.RadiusProperty, anim);
+                }
+            }
+        }
+
+        void EnsureUpdateOverlayVisible()
+        {
+            if (updateOverlay == null) return;
+            if (updateOverlayShown) return;
+            updateOverlayShown = true;
+            SetBackdropBlur(true);
+            updateOverlay.Visibility = Visibility.Visible;
+            updateOverlay.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            if (updateCardScale != null)
+            {
+                var sx = new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(280))
+                { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } };
+                var sy = new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(280))
+                { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } };
+                updateCardScale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
+                updateCardScale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
+            }
+        }
+
+        void HideUpdateOverlay()
+        {
+            if (updateSuccessTimer != null) { updateSuccessTimer.Stop(); updateSuccessTimer = null; }
+            showingUpdateSuccess = false;
+            SetUpdateSpinner(false);
+            SetUpdatePulse(false);
+            if (updateOverlay == null || !updateOverlayShown) return;
+            updateOverlayShown = false;
+            SetBackdropBlur(false);
+            var fade = new DoubleAnimation(updateOverlay.Opacity, 0, TimeSpan.FromMilliseconds(200));
+            fade.Completed += delegate { if (!updateOverlayShown) updateOverlay.Visibility = Visibility.Collapsed; };
+            updateOverlay.BeginAnimation(UIElement.OpacityProperty, fade);
+            if (updateCardScale != null)
+            {
+                updateCardScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.94, TimeSpan.FromMilliseconds(180)));
+                updateCardScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.94, TimeSpan.FromMilliseconds(180)));
+            }
+        }
+
+        void SetUpdateSpinner(bool active)
+        {
+            if (updateSpinnerRing == null || updateSpinnerRotate == null) return;
+            if (active == updateSpinnerActive) return;
+            updateSpinnerActive = active;
+            if (active)
+            {
+                updateSpinnerRing.Visibility = Visibility.Visible;
+                var rot = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
+                { RepeatBehavior = RepeatBehavior.Forever };
+                updateSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, rot);
+            }
+            else
+            {
+                updateSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+                updateSpinnerRing.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        void SetUpdatePulse(bool active)
+        {
+            if (updateIconPulse == null || updatePulseScale == null) return;
+            if (active == updatePulseActive) return;
+            updatePulseActive = active;
+            if (active)
+            {
+                var s = new DoubleAnimation(0.95, 1.24, TimeSpan.FromMilliseconds(900))
+                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+                var o = new DoubleAnimation(0.22, 0.06, TimeSpan.FromMilliseconds(900))
+                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+                updatePulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, s);
+                updatePulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, s);
+                updateIconPulse.BeginAnimation(UIElement.OpacityProperty, o);
+            }
+            else
+            {
+                updatePulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                updatePulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                updateIconPulse.BeginAnimation(UIElement.OpacityProperty, null);
+                updatePulseScale.ScaleX = 1;
+                updatePulseScale.ScaleY = 1;
+                updateIconPulse.Opacity = 0.14;
+            }
+        }
+
+        void ShowUpdateSuccessOverlay()
+        {
+            showingUpdateSuccess = true;
+            if (btnUpdate != null) btnUpdate.Visibility = Visibility.Collapsed;
+            if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+            if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+            if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Collapsed;
+            if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Visible;
+            if (updateVersionPill != null)
+            {
+                updateVersionPill.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
+                updateVersionPill.BorderBrush = new SolidColorBrush(Color.FromRgb(167, 243, 208));
+            }
+            if (updateOverlayVersion != null)
+            {
+                updateOverlayVersion.Text = "v" + AppUpdater.CurrentVersion;
+                updateOverlayVersion.Foreground = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+            }
+            if (updateOverlayTitle != null) updateOverlayTitle.Text = "آپدیت با موفقیت انجام شد!";
+            if (updateOverlayDesc != null) updateOverlayDesc.Text = "مکث به نسخه " + AppUpdater.CurrentVersion + " به‌روزرسانی شد و آماده استفاده است.";
+            if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
+            if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
+            if (btnOverlayUpdate != null)
+            {
+                btnOverlayUpdate.IsEnabled = true;
+                btnOverlayUpdate.Content = "عالی، ادامه بده";
+                btnOverlayUpdate.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
+            }
+            SetUpdateSpinner(false);
+            SetUpdatePulse(true);
+            EnsureUpdateOverlayVisible();
+
+            if (updateSuccessTimer != null) updateSuccessTimer.Stop();
+            updateSuccessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            updateSuccessTimer.Tick += delegate { HideUpdateOverlay(); };
+            updateSuccessTimer.Start();
+        }
+
         public void RefreshUpdateButton()
         {
-            if (btnUpdate == null || updateBtnText == null || updateDot == null) return;
+            if (showingUpdateSuccess) return;
             var st = AppUpdater.State;
+            var purple = Color.FromRgb(66, 30, 117);
+            var violet = Color.FromRgb(96, 65, 147);
+            var emerald = Color.FromRgb(5, 150, 105);
+            var crimson = Color.FromRgb(185, 28, 28);
+
+            if (btnUpdate != null && updateBtnText != null && updateDot != null)
+            {
+                switch (st)
+                {
+                    case UpdateState.Available:
+                        btnUpdate.Visibility = Visibility.Visible;
+                        btnUpdate.IsEnabled = true;
+                        btnUpdate.Background = new SolidColorBrush(purple);
+                        btnUpdate.BorderBrush = new SolidColorBrush(purple);
+                        updateDot.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                        updateBtnText.Text = "آپدیت موجود است (v" + AppUpdater.LatestVersion + ")";
+                        btnUpdate.ToolTip = "کلیک کنید تا نسخه جدید دانلود شود";
+                        break;
+                    case UpdateState.Downloading:
+                        btnUpdate.Visibility = Visibility.Visible;
+                        btnUpdate.IsEnabled = false;
+                        btnUpdate.Background = new SolidColorBrush(violet);
+                        btnUpdate.BorderBrush = new SolidColorBrush(violet);
+                        updateDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                        updateBtnText.Text = "در حال دانلود (" + DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪)...";
+                        break;
+                    case UpdateState.ReadyToInstall:
+                        btnUpdate.Visibility = Visibility.Visible;
+                        btnUpdate.IsEnabled = true;
+                        btnUpdate.Background = new SolidColorBrush(emerald);
+                        btnUpdate.BorderBrush = new SolidColorBrush(emerald);
+                        updateDot.Fill = Brushes.White;
+                        updateBtnText.Text = "راه‌اندازی مجدد برای نصب";
+                        break;
+                    case UpdateState.Error:
+                        btnUpdate.Visibility = Visibility.Visible;
+                        btnUpdate.IsEnabled = true;
+                        btnUpdate.Background = new SolidColorBrush(crimson);
+                        btnUpdate.BorderBrush = new SolidColorBrush(crimson);
+                        updateDot.Fill = Brushes.White;
+                        updateBtnText.Text = "خطا در آپدیت — تلاش مجدد";
+                        break;
+                    default:
+                        btnUpdate.Visibility = Visibility.Collapsed;
+                        break;
+                }
+            }
+
+            if (updateOverlay == null) return;
             switch (st)
             {
                 case UpdateState.Available:
-                    btnUpdate.Visibility = Visibility.Visible;
-                    btnUpdate.IsEnabled = true;
-                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(66, 30, 117));
-                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(66, 30, 117));
-                    updateDot.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-                    updateBtnText.Text = "آپدیت موجود است (v" + AppUpdater.LatestVersion + ")";
-                    btnUpdate.ToolTip = "کلیک کنید تا نسخه جدید دانلود شود";
+                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(purple);
+                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(purple);
+                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
+                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
+                    if (updateVersionPill != null)
+                    {
+                        updateVersionPill.Background = new SolidColorBrush(Color.FromRgb(244, 243, 253));
+                        updateVersionPill.BorderBrush = new SolidColorBrush(Color.FromRgb(223, 220, 249));
+                    }
+                    if (updateOverlayVersion != null)
+                    {
+                        updateOverlayVersion.Text = "v" + AppUpdater.LatestVersion;
+                        updateOverlayVersion.Foreground = new SolidColorBrush(purple);
+                    }
+                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "نسخه جدید مکث منتشر شد";
+                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "برای ادامه استفاده با آخرین بهبودها و امکانات، لطفاً آپدیت را دریافت و نصب کنید.";
+                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
+                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
+                    if (btnOverlayUpdate != null)
+                    {
+                        btnOverlayUpdate.IsEnabled = true;
+                        btnOverlayUpdate.Content = "دریافت آپدیت";
+                        btnOverlayUpdate.Background = new SolidColorBrush(purple);
+                    }
+                    SetUpdateSpinner(false);
+                    SetUpdatePulse(true);
+                    EnsureUpdateOverlayVisible();
                     break;
+
                 case UpdateState.Downloading:
-                    btnUpdate.Visibility = Visibility.Visible;
-                    btnUpdate.IsEnabled = false;
-                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(96, 65, 147));
-                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 65, 147));
-                    updateDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
-                    updateBtnText.Text = "در حال دانلود (" + AppUpdater.ProgressPercent + "٪)...";
-                    btnUpdate.ToolTip = "در حال دریافت بسته آپدیت از گیت‌هاب";
+                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(violet);
+                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(violet);
+                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
+                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
+                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "در حال دریافت آپدیت...";
+                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "لطفاً چند لحظه صبر کنید تا بسته نسخه " + AppUpdater.LatestVersion + " دانلود شود.";
+                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Visible;
+                    if (updateProgressPct != null) updateProgressPct.Text = DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪";
+                    if (updateProgressBar != null)
+                    {
+                        updateProgressBar.BeginAnimation(ProgressBar.ValueProperty,
+                            new DoubleAnimation(updateProgressBar.Value, AppUpdater.ProgressPercent, TimeSpan.FromMilliseconds(180)));
+                    }
+                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
+                    if (btnOverlayUpdate != null)
+                    {
+                        btnOverlayUpdate.IsEnabled = false;
+                        btnOverlayUpdate.Content = "در حال دریافت (" + DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪)...";
+                        btnOverlayUpdate.Background = new SolidColorBrush(violet);
+                    }
+                    SetUpdatePulse(false);
+                    SetUpdateSpinner(true);
+                    EnsureUpdateOverlayVisible();
                     break;
+
                 case UpdateState.ReadyToInstall:
-                    btnUpdate.Visibility = Visibility.Visible;
-                    btnUpdate.IsEnabled = true;
-                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
-                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(5, 150, 105));
-                    updateDot.Fill = Brushes.White;
-                    updateBtnText.Text = "راه‌اندازی مجدد برای نصب";
-                    btnUpdate.ToolTip = "نسخه " + AppUpdater.LatestVersion + " دانلود شده است. کلیک کنید تا برنامه بسته، نصب و دوباره باز شود.";
+                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(emerald);
+                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Collapsed;
+                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Visible;
+                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "بسته آپدیت آماده نصب است";
+                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "نسخه " + AppUpdater.LatestVersion + " دانلود شد. با کلیک روی دکمه زیر برنامه بسته، نصب و دوباره باز می‌شود.";
+                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Visible;
+                    if (updateProgressPct != null) updateProgressPct.Text = "۱۰۰٪";
+                    if (updateProgressBar != null)
+                        updateProgressBar.BeginAnimation(ProgressBar.ValueProperty, new DoubleAnimation(100, TimeSpan.FromMilliseconds(180)));
+                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
+                    if (btnOverlayUpdate != null)
+                    {
+                        btnOverlayUpdate.IsEnabled = true;
+                        btnOverlayUpdate.Content = "راه‌اندازی مجدد و نصب خودکار";
+                        btnOverlayUpdate.Background = new SolidColorBrush(emerald);
+                    }
+                    SetUpdateSpinner(false);
+                    SetUpdatePulse(true);
+                    EnsureUpdateOverlayVisible();
                     break;
+
                 case UpdateState.Error:
-                    btnUpdate.Visibility = Visibility.Visible;
-                    btnUpdate.IsEnabled = true;
-                    btnUpdate.Background = new SolidColorBrush(Color.FromRgb(185, 28, 28));
-                    btnUpdate.BorderBrush = new SolidColorBrush(Color.FromRgb(185, 28, 28));
-                    updateDot.Fill = Brushes.White;
-                    updateBtnText.Text = "خطا در آپدیت — تلاش مجدد";
-                    btnUpdate.ToolTip = AppUpdater.ErrorMessage;
+                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(crimson);
+                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
+                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
+                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "خطا در دریافت آپدیت";
+                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
+                    if (updateOverlayStatus != null)
+                    {
+                        updateOverlayStatus.Text = AppUpdater.ErrorMessage ?? "";
+                        updateOverlayStatus.Visibility = string.IsNullOrWhiteSpace(AppUpdater.ErrorMessage) ? Visibility.Collapsed : Visibility.Visible;
+                    }
+                    if (btnOverlayUpdate != null)
+                    {
+                        btnOverlayUpdate.IsEnabled = true;
+                        btnOverlayUpdate.Content = "تلاش مجدد";
+                        btnOverlayUpdate.Background = new SolidColorBrush(crimson);
+                    }
+                    SetUpdateSpinner(false);
+                    SetUpdatePulse(false);
+                    EnsureUpdateOverlayVisible();
                     break;
+
                 default:
-                    btnUpdate.Visibility = Visibility.Collapsed;
+                    HideUpdateOverlay();
                     break;
             }
         }
@@ -7478,8 +7869,25 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.2.0";
+        public const string CurrentVersion = "2.3.0";
         public const string GitHubRepo = "mohammad-ahw/max";
+        static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
+
+        public static bool HasPendingSuccessNotice()
+        {
+            try { return File.Exists(SuccessFlagPath); } catch { return false; }
+        }
+
+        public static bool ConsumeSuccessNotice()
+        {
+            try
+            {
+                if (!File.Exists(SuccessFlagPath)) return false;
+                File.Delete(SuccessFlagPath);
+                return true;
+            }
+            catch { return false; }
+        }
 
         static readonly object Sync = new object();
         static UpdateState state = UpdateState.Idle;
@@ -7831,6 +8239,7 @@ namespace QuotaGuard
                     "if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList '--show' -WorkingDirectory $DestDir }\r\n";
 
                 File.WriteAllText(scriptPath, ps, new UTF8Encoding(false));
+                try { File.WriteAllText(SuccessFlagPath, latestVersion ?? CurrentVersion, Encoding.UTF8); } catch { }
 
                 var psi = new ProcessStartInfo
                 {
