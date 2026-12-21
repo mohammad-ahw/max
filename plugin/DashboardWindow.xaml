@@ -485,24 +485,24 @@
                 </StackPanel>
               </Border>
 
-              <!-- Gemini-Inspired Actionable Insight Card (pure editorial typography, zero cluttered pills) -->
-              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True" MinHeight="178">
+              <!-- Minimal Matte Gemini Notifications Card -->
+              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True" MinHeight="148">
                 <Border.Background>
-                  <LinearGradientBrush StartPoint="0.1,0" EndPoint="0.9,1">
-                    <GradientStop Color="#123C8E" Offset="0"/>
-                    <GradientStop Color="#1558C9" Offset="0.5"/>
-                    <GradientStop Color="#1E73F0" Offset="1"/>
+                  <LinearGradientBrush StartPoint="0.05,0" EndPoint="0.95,1">
+                    <GradientStop Color="#16325C" Offset="0"/>
+                    <GradientStop Color="#1D4074" Offset="0.52"/>
+                    <GradientStop Color="#27569A" Offset="1"/>
                   </LinearGradientBrush>
                 </Border.Background>
                 <Border.Effect>
-                  <DropShadowEffect BlurRadius="22" ShadowDepth="5" Opacity="0.14" Color="#123C8E"/>
+                  <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.10" Color="#0F2547"/>
                 </Border.Effect>
                 <Grid>
-                  <!-- Clean architectural hairline frame like the Gemini card -->
-                  <Border BorderBrush="#28FFFFFF" BorderThickness="1,0,0,0" Margin="18,0,0,0" IsHitTestVisible="False"/>
-                  <Border BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,16" IsHitTestVisible="False"/>
+                  <!-- Ultra-subtle architectural hairline frame -->
+                  <Border BorderBrush="#1CFFFFFF" BorderThickness="1,0,0,0" Margin="16,0,0,0" IsHitTestVisible="False"/>
+                  <Border BorderBrush="#1CFFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,14" IsHitTestVisible="False"/>
 
-                  <StackPanel Name="BurnDriversList" Margin="30,22,30,26" VerticalAlignment="Center"/>
+                  <StackPanel Name="BurnDriversList" Margin="26,20,26,22" VerticalAlignment="Center"/>
                 </Grid>
               </Border>
             </Grid>

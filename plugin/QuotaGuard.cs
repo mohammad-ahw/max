@@ -5897,95 +5897,90 @@ namespace QuotaGuard
                 }
             }
 
-            // 5. Gemini-Style Actionable Warning Card (current week, pure editorial typography directly on the blue canvas)
+            // 5. Minimal Matte Gemini Notifications Card (strictly TODAY + active within last 30 minutes)
             burnDriversList.Children.Clear();
-            ConversationInfo topLongChat = null;
-            int heavyChats = 0, longChats = 0, cmdTotal = 0, subTotal = 0;
-            foreach (var c in currentWeekChats)
+            DateTimeOffset activeCutoff = DateTimeOffset.Now.AddMinutes(-30);
+            ConversationInfo topActiveChat = null;
+            int activeHeavyCount = 0;
+
+            foreach (var c in activeChats)
             {
-                if (c.IsHeavy) heavyChats++;
-                if (c.Steps >= cfg.warnSteps || c.LastTokens >= cfg.warnTokens)
+                if (c.UpdatedAt.ToLocalTime().Date != curWeekToday) continue;
+                if (c.UpdatedAt < activeCutoff) continue;
+
+                bool isNoteworthy = c.IsHeavy || c.Steps >= cfg.warnSteps || c.LastTokens >= cfg.warnTokens || c.EffectiveTokens >= 1500000;
+                if (c.IsHeavy) activeHeavyCount++;
+                if (isNoteworthy)
                 {
-                    longChats++;
-                    if (topLongChat == null || c.EffectiveTokens > topLongChat.EffectiveTokens)
-                        topLongChat = c;
+                    if (topActiveChat == null || c.EffectiveTokens > topActiveChat.EffectiveTokens)
+                        topActiveChat = c;
                 }
-                else if (topLongChat == null || c.EffectiveTokens > topLongChat.EffectiveTokens)
-                {
-                    topLongChat = c;
-                }
-                cmdTotal += c.CmdCount;
-                subTotal += c.SubagentCount;
             }
 
-            // 4-point Gemini sparkle icon
-            burnDriversList.Children.Add(new System.Windows.Shapes.Path
+            // Fixed header: 4-point Gemini sparkle + "اعلانات" (weight 900 / Black)
+            var notifHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 10) };
+            notifHeader.Children.Add(new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M12,1 L14.7,9.3 L23,12 L14.7,14.7 L12,23 L9.3,14.7 L1,12 L9.3,9.3 Z"),
-                Fill = new SolidColorBrush(Color.FromRgb(234, 240, 255)),
-                Width = 22,
-                Height = 22,
+                Fill = new SolidColorBrush(Color.FromArgb(225, 226, 236, 255)),
+                Width = 15,
+                Height = 15,
                 Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(0, 0, 0, 12)
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 7, 0)
             });
+            notifHeader.Children.Add(new TextBlock
+            {
+                Text = "اعلانات",
+                FontSize = 16.5,
+                FontWeight = FontWeights.Black,
+                Foreground = new SolidColorBrush(Color.FromRgb(241, 245, 255)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            burnDriversList.Children.Add(notifHeader);
 
-            string headlineLine1;
-            string headlineLine2;
+            string bodyMsg;
             string subMeta;
 
-            if (topLongChat != null && (longChats > 0 || topLongChat.EffectiveTokens >= 1500000))
+            if (topActiveChat != null)
             {
-                string rawTitle = string.IsNullOrWhiteSpace(topLongChat.ChatTitle) ? "فعلی" : topLongChat.ChatTitle.Trim();
-                if (rawTitle.Length > 28) rawTitle = rawTitle.Substring(0, 27) + "…";
-                headlineLine1 = "مکالمه «" + rawTitle + "»";
-                headlineLine2 = "را به یک چت جدید منتقل کن";
-                subMeta = "هفته جاری · " + DataStore.FormatTokensCompact(topLongChat.EffectiveTokens);
-                if (longChats > 1) subMeta += " · " + DataStore.FormatNumber(longChats) + " مکالمه طولانی";
+                string fullTitle = string.IsNullOrWhiteSpace(topActiveChat.ChatTitle) ? "گفتگوی فعلی" : topActiveChat.ChatTitle.Trim();
+                if (topActiveChat.Steps >= cfg.warnSteps || topActiveChat.LastTokens >= cfg.warnTokens || topActiveChat.EffectiveTokens >= 1500000)
+                {
+                    bodyMsg = "مکالمه «" + fullTitle + "» را به یک چت جدید منتقل کن.";
+                }
+                else
+                {
+                    bodyMsg = "مکالمه «" + fullTitle + "» روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن.";
+                }
+                subMeta = "امروز · " + DataStore.FormatTokensCompact(topActiveChat.EffectiveTokens) + " · فعال در ۳۰ دقیقه اخیر";
             }
-            else if (heavyChats > 0)
+            else if (activeHeavyCount > 0)
             {
-                headlineLine1 = DataStore.FormatNumber(heavyChats) + " گفتگوی مدل سنگین";
-                headlineLine2 = "برای کارهای ساده Helium بزن";
-                subMeta = "هفته جاری · صرفه‌جویی بیش از ۴۰٪ توکن خروجی";
-            }
-            else if (subTotal >= 5)
-            {
-                headlineLine1 = DataStore.FormatNumber(subTotal) + " ساب‌ایجنت در هفته جاری";
-                headlineLine2 = "مکالمه‌های طولانی را کوتاه نگه دار";
-                subMeta = "هفته جاری" + (cmdTotal >= 4 ? " · " + DataStore.FormatNumber(cmdTotal) + " اجرای دستور" : "");
+                bodyMsg = "یک گفتگوی امروز روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن.";
+                subMeta = "امروز · فعال در ۳۰ دقیقه اخیر";
             }
             else
             {
-                headlineLine1 = "مصرف هفته جاری";
-                headlineLine2 = "در وضعیت عالی و کنترل‌شده است";
-                subMeta = "شنبه تا امروز" + (topLongChat != null ? " · بدون هشدار فشار بالا" : " · بدون داده سنگین");
+                bodyMsg = "فعلاً اعلانی نیست. همه گفتگوهای امروز در وضعیت مناسب هستند.";
+                subMeta = "امروز · بدون هشدار فعال";
             }
 
             burnDriversList.Children.Add(new TextBlock
             {
-                Text = headlineLine1,
-                FontSize = 18,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(Color.FromRgb(236, 242, 255)),
+                Text = bodyMsg,
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(Color.FromArgb(230, 232, 240, 255)),
                 TextWrapping = TextWrapping.Wrap,
-                LineHeight = 27
-            });
-            burnDriversList.Children.Add(new TextBlock
-            {
-                Text = headlineLine2,
-                FontSize = 18,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 27,
-                Margin = new Thickness(0, 1, 0, 12)
+                LineHeight = 21,
+                Margin = new Thickness(0, 0, 0, 10)
             });
             burnDriversList.Children.Add(new TextBlock
             {
                 Text = subMeta,
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(Color.FromArgb(195, 224, 236, 255)),
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(165, 208, 222, 248)),
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
@@ -8144,7 +8139,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.5";
+        public const string CurrentVersion = "2.5.6";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
         static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }
