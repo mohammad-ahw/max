@@ -7967,7 +7967,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.6";
+        public const string CurrentVersion = "2.5.7";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
