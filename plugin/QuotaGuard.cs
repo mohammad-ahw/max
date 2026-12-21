@@ -1302,24 +1302,44 @@ namespace QuotaGuard
             bool justUpdated = AppUpdater.HasPendingSuccessNotice();
             if (showOnStart || firstRun || justUpdated) OpenDashboard();
 
-            // Check GitHub for a newer release on every launch.
-            AppUpdater.CheckAsync(delegate
+            // Check GitHub for a newer release immediately on launch AND periodically while running.
+            Action checkForUpdate = delegate
             {
-                app.Dispatcher.BeginInvoke(new Action(delegate
+                AppUpdater.CheckAsync(delegate
                 {
-                    if (dashboard != null) dashboard.RefreshUpdateButton();
-                    if (AppUpdater.State == UpdateState.Available && tray != null)
+                    app.Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        try
+                        if (AppUpdater.State == UpdateState.Available)
                         {
-                            tray.ShowBalloonTip(5000, "مکث — آپدیت موجود است",
-                                "نسخه " + AppUpdater.LatestVersion + " منتشر شده است. داشبورد را باز کنید تا دانلود و نصب شود.",
-                                WinForms.ToolTipIcon.Info);
+                            if (dashboard == null) dashboard = new DashboardWindow(this);
+                            dashboard.RefreshUpdateButton();
+                            if (!dashboard.IsVisible)
+                            {
+                                dashboard.Show();
+                                dashboard.Activate();
+                            }
+                            if (tray != null)
+                            {
+                                try
+                                {
+                                    tray.ShowBalloonTip(5000, "مکث — آپدیت موجود است",
+                                        "نسخه " + AppUpdater.LatestVersion + " منتشر شده است. برای دانلود و نصب کلیک کنید.",
+                                        WinForms.ToolTipIcon.Info);
+                                }
+                                catch { }
+                            }
                         }
-                        catch { }
-                    }
-                }));
-            });
+                        else if (dashboard != null)
+                        {
+                            dashboard.RefreshUpdateButton();
+                        }
+                    }));
+                });
+            };
+            checkForUpdate();
+            var updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+            updatePollTimer.Tick += delegate { checkForUpdate(); };
+            updatePollTimer.Start();
         }
 
         void StartWatcher()
@@ -4868,7 +4888,7 @@ namespace QuotaGuard
             {
                 long burn = c.EffectiveTokens;
                 userTokens += burn;
-                long hBurn = c.IsHeavy ? (c.HeavyBurnTokens > 0 ? c.HeavyBurnTokens : burn) : 0;
+                long hBurn = c.HeavyBurnTokens > 0 ? c.HeavyBurnTokens : (c.IsHeavy ? burn : 0);
                 userHeavyTokens += hBurn;
 
                 string dk = c.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -8035,7 +8055,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.0";
+        public const string CurrentVersion = "2.5.1";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
 
