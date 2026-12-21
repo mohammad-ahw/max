@@ -1,6 +1,6 @@
 {
   "name": "quota-guard",
   "displayName": "Quota Guard",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "description": "Desktop dashboard and Antigravity plugin that monitors and manages token consumption in real time."
 }

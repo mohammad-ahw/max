@@ -1362,7 +1362,7 @@ namespace QuotaGuard
                 });
             };
             checkForUpdate();
-            var updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+            var updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
             updatePollTimer.Tick += delegate { checkForUpdate(); };
             updatePollTimer.Start();
         }
@@ -8134,7 +8134,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.3";
+        public const string CurrentVersion = "2.5.4";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
         static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }
@@ -8256,49 +8256,94 @@ namespace QuotaGuard
                     string foundVersion = "";
                     string foundUrl = "";
 
-                    // 1) Primary: GitHub Releases latest endpoint
+                    // 0) Primary (instant, zero rate limit, zero CDN cache): HEAD redirect on github.com/<repo>/releases/latest
                     try
                     {
-                        string relJson = FetchText(
-                            "https://api.github.com/repos/" + GitHubRepo + "/releases/latest",
-                            "application/vnd.github+json");
-                        var rel = js.Deserialize<Dictionary<string, object>>(relJson);
-                        if (rel != null)
+                        var redirReq = (HttpWebRequest)WebRequest.Create("https://github.com/" + GitHubRepo + "/releases/latest");
+                        redirReq.Method = "HEAD";
+                        redirReq.AllowAutoRedirect = false;
+                        redirReq.Timeout = 8000;
+                        redirReq.UserAgent = "QuotaGuard-Updater/" + CurrentVersion;
+                        string loc = "";
+                        try
                         {
-                            object tagObj;
-                            if (rel.TryGetValue("tag_name", out tagObj) && tagObj != null)
-                                foundVersion = tagObj.ToString().Trim().TrimStart('v', 'V');
-
-                            object assetsObj;
-                            if (rel.TryGetValue("assets", out assetsObj) && assetsObj is System.Collections.ArrayList)
+                            using (var redirResp = (HttpWebResponse)redirReq.GetResponse())
+                                loc = redirResp.Headers["Location"] ?? "";
+                        }
+                        catch (WebException wex)
+                        {
+                            var r = wex.Response as HttpWebResponse;
+                            if (r != null)
                             {
-                                var assets = (System.Collections.ArrayList)assetsObj;
-                                foreach (object a in assets)
-                                {
-                                    var ad = a as Dictionary<string, object>;
-                                    if (ad == null) continue;
-                                    object nameObj, urlObj;
-                                    if (ad.TryGetValue("name", out nameObj) && ad.TryGetValue("browser_download_url", out urlObj) &&
-                                        nameObj != null && urlObj != null &&
-                                        nameObj.ToString().EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        foundUrl = urlObj.ToString();
-                                        break;
-                                    }
-                                }
+                                loc = r.Headers["Location"] ?? "";
+                                r.Close();
                             }
-
-                            if (string.IsNullOrEmpty(foundUrl))
+                        }
+                        int tagIdx = loc.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase);
+                        if (tagIdx >= 0)
+                        {
+                            string tag = loc.Substring(tagIdx + "/releases/tag/".Length).Trim().TrimEnd('/');
+                            int qIdx = tag.IndexOf('?');
+                            if (qIdx >= 0) tag = tag.Substring(0, qIdx);
+                            string verClean = tag.TrimStart('v', 'V');
+                            if (!string.IsNullOrEmpty(verClean))
                             {
-                                object zipObj;
-                                if (rel.TryGetValue("zipball_url", out zipObj) && zipObj != null)
-                                    foundUrl = zipObj.ToString();
+                                foundVersion = verClean;
+                                foundUrl = "https://github.com/" + GitHubRepo + "/releases/download/" + tag + "/QuotaGuard-v" + verClean + ".zip";
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Log("Releases check skipped: " + ex.Message);
+                        Log("Redirect check skipped: " + ex.Message);
+                    }
+
+                    // 1) Secondary: GitHub Releases latest REST API endpoint
+                    if (string.IsNullOrEmpty(foundVersion))
+                    {
+                        try
+                        {
+                            string relJson = FetchText(
+                                "https://api.github.com/repos/" + GitHubRepo + "/releases/latest",
+                                "application/vnd.github+json");
+                            var rel = js.Deserialize<Dictionary<string, object>>(relJson);
+                            if (rel != null)
+                            {
+                                object tagObj;
+                                if (rel.TryGetValue("tag_name", out tagObj) && tagObj != null)
+                                    foundVersion = tagObj.ToString().Trim().TrimStart('v', 'V');
+
+                                object assetsObj;
+                                if (rel.TryGetValue("assets", out assetsObj) && assetsObj is System.Collections.ArrayList)
+                                {
+                                    var assets = (System.Collections.ArrayList)assetsObj;
+                                    foreach (object a in assets)
+                                    {
+                                        var ad = a as Dictionary<string, object>;
+                                        if (ad == null) continue;
+                                        object nameObj, urlObj;
+                                        if (ad.TryGetValue("name", out nameObj) && ad.TryGetValue("browser_download_url", out urlObj) &&
+                                            nameObj != null && urlObj != null &&
+                                            nameObj.ToString().EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            foundUrl = urlObj.ToString();
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                if (string.IsNullOrEmpty(foundUrl))
+                                {
+                                    object zipObj;
+                                    if (rel.TryGetValue("zipball_url", out zipObj) && zipObj != null)
+                                        foundUrl = zipObj.ToString();
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log("Releases check skipped: " + ex.Message);
+                        }
                     }
 
                     // 2) Fallback: raw plugin.json on main branch
