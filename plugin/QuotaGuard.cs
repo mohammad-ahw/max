@@ -5897,87 +5897,97 @@ namespace QuotaGuard
                 }
             }
 
-            // 5. Burn Drivers (concrete non-zero counts in current week, Gemini-styled frosted rows)
+            // 5. Gemini-Style Actionable Warning Card (current week, pure editorial typography directly on the blue canvas)
             burnDriversList.Children.Clear();
-            int heavyChats = 0, longChats = 0, cmdTotal = 0, browseTotal = 0, visionTotal = 0, subTotal = 0;
+            ConversationInfo topLongChat = null;
+            int heavyChats = 0, longChats = 0, cmdTotal = 0, subTotal = 0;
             foreach (var c in currentWeekChats)
             {
                 if (c.IsHeavy) heavyChats++;
-                if (c.Steps >= cfg.warnSteps) longChats++;
+                if (c.Steps >= cfg.warnSteps || c.LastTokens >= cfg.warnTokens)
+                {
+                    longChats++;
+                    if (topLongChat == null || c.EffectiveTokens > topLongChat.EffectiveTokens)
+                        topLongChat = c;
+                }
+                else if (topLongChat == null || c.EffectiveTokens > topLongChat.EffectiveTokens)
+                {
+                    topLongChat = c;
+                }
                 cmdTotal += c.CmdCount;
-                browseTotal += c.BrowseCount;
-                visionTotal += c.VisionCount;
                 subTotal += c.SubagentCount;
             }
-            var drivers = new List<KeyValuePair<string, string>>();
-            if (heavyChats > 0) drivers.Add(new KeyValuePair<string, string>("مکالمه با مدل سنگین", DataStore.FormatNumber(heavyChats) + " مورد"));
-            if (longChats > 0) drivers.Add(new KeyValuePair<string, string>("مکالمه طولانی", DataStore.FormatNumber(longChats) + " مورد"));
-            if (cmdTotal >= 4) drivers.Add(new KeyValuePair<string, string>("اجرای مکرر دستور", DataStore.FormatNumber(cmdTotal) + " بار"));
-            if (browseTotal >= 2) drivers.Add(new KeyValuePair<string, string>("جست‌وجوی سنگین وب", DataStore.FormatNumber(browseTotal) + " بار"));
-            if (visionTotal >= 2) drivers.Add(new KeyValuePair<string, string>("بررسی تصویر", DataStore.FormatNumber(visionTotal) + " بار"));
-            if (subTotal >= 1) drivers.Add(new KeyValuePair<string, string>("ساب‌ایجنت", DataStore.FormatNumber(subTotal) + " بار"));
 
-            if (drivers.Count == 0)
+            // 4-point Gemini sparkle icon
+            burnDriversList.Children.Add(new System.Windows.Shapes.Path
             {
-                burnDriversList.Children.Add(new Border
-                {
-                    Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(64, 255, 255, 255)),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(12, 10, 12, 10),
-                    Child = new TextBlock
-                    {
-                        Text = "مورد پرمصرفی در هفته جاری ثبت نشده",
-                        FontSize = 11.5,
-                        Foreground = new SolidColorBrush(Color.FromArgb(230, 255, 255, 255)),
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
-                });
+                Data = Geometry.Parse("M12,1 L14.7,9.3 L23,12 L14.7,14.7 L12,23 L9.3,14.7 L1,12 L9.3,9.3 Z"),
+                Fill = new SolidColorBrush(Color.FromRgb(234, 240, 255)),
+                Width = 22,
+                Height = 22,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+
+            string headlineLine1;
+            string headlineLine2;
+            string subMeta;
+
+            if (topLongChat != null && (longChats > 0 || topLongChat.EffectiveTokens >= 1500000))
+            {
+                string rawTitle = string.IsNullOrWhiteSpace(topLongChat.ChatTitle) ? "فعلی" : topLongChat.ChatTitle.Trim();
+                if (rawTitle.Length > 28) rawTitle = rawTitle.Substring(0, 27) + "…";
+                headlineLine1 = "مکالمه «" + rawTitle + "»";
+                headlineLine2 = "را به یک چت جدید منتقل کن";
+                subMeta = "هفته جاری · " + DataStore.FormatTokensCompact(topLongChat.EffectiveTokens);
+                if (longChats > 1) subMeta += " · " + DataStore.FormatNumber(longChats) + " مکالمه طولانی";
+            }
+            else if (heavyChats > 0)
+            {
+                headlineLine1 = DataStore.FormatNumber(heavyChats) + " گفتگوی مدل سنگین";
+                headlineLine2 = "برای کارهای ساده Helium بزن";
+                subMeta = "هفته جاری · صرفه‌جویی بیش از ۴۰٪ توکن خروجی";
+            }
+            else if (subTotal >= 5)
+            {
+                headlineLine1 = DataStore.FormatNumber(subTotal) + " ساب‌ایجنت در هفته جاری";
+                headlineLine2 = "مکالمه‌های طولانی را کوتاه نگه دار";
+                subMeta = "هفته جاری" + (cmdTotal >= 4 ? " · " + DataStore.FormatNumber(cmdTotal) + " اجرای دستور" : "");
             }
             else
             {
-                int take = Math.Min(5, drivers.Count);
-                for (int i = 0; i < take; i++)
-                {
-                    var d = drivers[i];
-                    var row = new Grid();
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                    var k = new TextBlock
-                    {
-                        Text = d.Key,
-                        FontSize = 12,
-                        FontWeight = FontWeights.Medium,
-                        Foreground = new SolidColorBrush(Color.FromArgb(240, 255, 255, 255)),
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    var v = new TextBlock
-                    {
-                        Text = d.Value,
-                        FontSize = 12.5,
-                        FontWeight = FontWeights.Bold,
-                        Foreground = Brushes.White,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    Grid.SetColumn(k, 0);
-                    Grid.SetColumn(v, 1);
-                    row.Children.Add(k);
-                    row.Children.Add(v);
-
-                    burnDriversList.Children.Add(new Border
-                    {
-                        Background = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
-                        BorderBrush = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255)),
-                        BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(11),
-                        Padding = new Thickness(13, 8, 13, 8),
-                        Margin = new Thickness(0, i == 0 ? 0 : 7, 0, 0),
-                        Child = row
-                    });
-                }
+                headlineLine1 = "مصرف هفته جاری";
+                headlineLine2 = "در وضعیت عالی و کنترل‌شده است";
+                subMeta = "شنبه تا امروز" + (topLongChat != null ? " · بدون هشدار فشار بالا" : " · بدون داده سنگین");
             }
+
+            burnDriversList.Children.Add(new TextBlock
+            {
+                Text = headlineLine1,
+                FontSize = 18,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(236, 242, 255)),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 27
+            });
+            burnDriversList.Children.Add(new TextBlock
+            {
+                Text = headlineLine2,
+                FontSize = 18,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 27,
+                Margin = new Thickness(0, 1, 0, 12)
+            });
+            burnDriversList.Children.Add(new TextBlock
+            {
+                Text = subMeta,
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(195, 224, 236, 255)),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
         }
 
         void RenderAdminAccountQuotas(List<ConversationInfo> adminChats, GuardConfig cfg, ThemePalette pal)
@@ -8134,7 +8144,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.4";
+        public const string CurrentVersion = "2.5.5";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
         static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }

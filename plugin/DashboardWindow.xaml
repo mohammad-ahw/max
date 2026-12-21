@@ -485,42 +485,24 @@
                 </StackPanel>
               </Border>
 
-              <!-- Gemini-Inspired Burn Drivers Card -->
-              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True">
+              <!-- Gemini-Inspired Actionable Insight Card (pure editorial typography, zero cluttered pills) -->
+              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True" MinHeight="178">
                 <Border.Background>
-                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#0B3B9E" Offset="0"/>
-                    <GradientStop Color="#1658D8" Offset="0.52"/>
-                    <GradientStop Color="#2B7FFF" Offset="1"/>
+                  <LinearGradientBrush StartPoint="0.1,0" EndPoint="0.9,1">
+                    <GradientStop Color="#123C8E" Offset="0"/>
+                    <GradientStop Color="#1558C9" Offset="0.5"/>
+                    <GradientStop Color="#1E73F0" Offset="1"/>
                   </LinearGradientBrush>
                 </Border.Background>
                 <Border.Effect>
-                  <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.16" Color="#0B3B9E"/>
+                  <DropShadowEffect BlurRadius="22" ShadowDepth="5" Opacity="0.14" Color="#123C8E"/>
                 </Border.Effect>
                 <Grid>
-                  <!-- Subtle Gemini blueprint grid lines -->
-                  <Border BorderBrush="#26FFFFFF" BorderThickness="1,0,0,0" Margin="20,0,0,0" IsHitTestVisible="False"/>
-                  <Border BorderBrush="#26FFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,14" IsHitTestVisible="False"/>
+                  <!-- Clean architectural hairline frame like the Gemini card -->
+                  <Border BorderBrush="#28FFFFFF" BorderThickness="1,0,0,0" Margin="18,0,0,0" IsHitTestVisible="False"/>
+                  <Border BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,16" IsHitTestVisible="False"/>
 
-                  <StackPanel Margin="22,18,22,20">
-                    <Grid Margin="0,0,0,14">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                      </Grid.ColumnDefinitions>
-                      <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Data="M12,1.5 L14.6,9.4 L22.5,12 L14.6,14.6 L12,22.5 L9.4,14.6 L1.5,12 L9.4,9.4 Z"
-                              Fill="White" Width="17" Height="17" Stretch="Uniform"
-                              VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock Text="عوامل مصرف" FontSize="14.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
-                      </StackPanel>
-                      <Border Grid.Column="1" Background="#2BFFFFFF" BorderBrush="#40FFFFFF" BorderThickness="1"
-                              CornerRadius="10" Padding="9,3" VerticalAlignment="Center">
-                        <TextBlock Text="هفته جاری" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
-                      </Border>
-                    </Grid>
-                    <StackPanel Name="BurnDriversList"/>
-                  </StackPanel>
+                  <StackPanel Name="BurnDriversList" Margin="30,22,30,26" VerticalAlignment="Center"/>
                 </Grid>
               </Border>
             </Grid>
