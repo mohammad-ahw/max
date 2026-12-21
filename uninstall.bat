@@ -8,6 +8,8 @@ echo This removes Quota Guard from Antigravity, Desktop, and Windows startup.
 choice /C YN /N /M "Remove it? [Y/N] "
 if errorlevel 2 goto cancelled
 
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $cands = @((Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\quota-guard\config.json'), (Join-Path $env:USERPROFILE '.gemini\config\plugins\quota-guard\state\config.json')); if ($env:PLUGIN_DATA) { $cands = @((Join-Path $env:PLUGIN_DATA 'config.json')) + $cands }; $cfgPath = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($cfgPath) { $c = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; if ($c.syncUrl -and $c.userName) { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $body = @{ type = 'uninstall'; userName = [string]$c.userName; machineId = [string]$(if($c.machineId){$c.machineId}else{$env:COMPUTERNAME}); accountEmail = [string]$c.workEmail; updatedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress; Invoke-RestMethod -Uri ([string]$c.syncUrl).Trim() -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 8 | Out-Null } } } catch {}" >nul 2>&1
+
 taskkill /IM QuotaGuard.exe /F >nul 2>&1
 if exist "%LNK%" del /F /Q "%LNK%"
 if exist "%DESK%" del /F /Q "%DESK%"

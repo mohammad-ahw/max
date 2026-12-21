@@ -51,11 +51,34 @@ function doPost(e) {
     var body = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     var payload = JSON.parse(body);
     var store = readStore_();
+    var nowIso = new Date().toISOString();
+
+    // Admin actions: remove user or dismiss uninstall warning (wait for reactivation)
+    if (payload.type === 'admin_delete_user' || payload.type === 'admin_dismiss_uninstall') {
+      if (ADMIN_KEY && payload.adminKey !== ADMIN_KEY) {
+        return jsonOut_({ ok: false, error: 'Unauthorized: invalid admin key' });
+      }
+      var targetKey = (payload.targetUserKey || '').toString().trim();
+      if (!targetKey) {
+        return jsonOut_({ ok: false, error: 'Missing targetUserKey' });
+      }
+      if (payload.type === 'admin_delete_user') {
+        delete store.users[targetKey];
+        for (var dck in store.conversations) {
+          if (store.conversations[dck] && store.conversations[dck].userKey === targetKey) {
+            delete store.conversations[dck];
+          }
+        }
+      } else if (payload.type === 'admin_dismiss_uninstall' && store.users[targetKey]) {
+        store.users[targetKey].uninstallDismissed = true;
+      }
+      writeStore_(store);
+      return jsonOut_({ ok: true, action: payload.type, targetUserKey: targetKey });
+    }
 
     var userName = (payload.userName || 'کاربر ناشناس').toString().trim();
     var machineId = (payload.machineId || 'unknown').toString().trim();
     var userKey = userName + '@' + machineId;
-    var nowIso = new Date().toISOString();
 
     if (!store.users[userKey]) {
       store.users[userKey] = {
@@ -76,6 +99,41 @@ function doPost(e) {
     u.machineId = machineId;
     u.lastSeen = payload.updatedAt || nowIso;
     if (payload.model) u.lastModel = payload.model;
+
+    // Handle uninstall event from client uninstaller
+    if (payload.type === 'uninstall') {
+      u.uninstalled = true;
+      u.uninstallDismissed = false;
+      u.uninstalledAt = payload.updatedAt || nowIso;
+      u.alertCount = Number(u.alertCount || 0) + 1;
+      store.alerts.unshift({
+        timestamp: payload.updatedAt || nowIso,
+        userName: userName,
+        machineId: machineId,
+        accountEmail: payload.accountEmail || '',
+        conversationId: '',
+        chatTitle: 'حذف نرم‌افزار (Uninstall)',
+        model: '',
+        tokens: 0,
+        sizeBytes: 0,
+        steps: 0,
+        severity: 'critical',
+        tone: 'red',
+        burnReason: 'آنیستال شدن نرم‌افزار توسط کاربر',
+        promptHint: '',
+        suggestion: 'در پنل ادمین تصمیم بگیرید کاربر حذف شود یا منتظر فعال‌سازی مجدد بمانید.',
+        lines: ['کاربر ' + userName + ' (' + machineId + ') نرم‌افزار مکث را حذف کرده است.']
+      });
+      if (store.alerts.length > 150) store.alerts = store.alerts.slice(0, 150);
+      writeStore_(store);
+      return jsonOut_({ ok: true, userKey: userKey, uninstalled: true });
+    }
+
+    // Normal activity means the app is active (clear any previous uninstall status)
+    if (u.uninstalled) {
+      u.uninstalled = false;
+      u.uninstallDismissed = false;
+    }
 
     var convId = (payload.conversationId || '').toString().trim();
     if (convId) {

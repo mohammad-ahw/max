@@ -196,6 +196,9 @@ namespace QuotaGuard
         public double SharePercent;
         public string LastModel;
         public DateTimeOffset LastSeen;
+        public bool Uninstalled;
+        public bool UninstallDismissed;
+        public DateTimeOffset UninstalledAt;
     }
 
     sealed class TeamSummary
@@ -922,8 +925,13 @@ namespace QuotaGuard
                         McpCount = GetInt(ud, "mcpCount", 0),
                         SubagentCount = GetInt(ud, "subagentCount", 0),
                         SharePercent = GetDouble(ud, "sharePercent", 0),
-                        LastModel = GetStr(ud, "lastModel", "")
+                        LastModel = GetStr(ud, "lastModel", ""),
+                        Uninstalled = GetBool(ud, "uninstalled", false),
+                        UninstallDismissed = GetBool(ud, "uninstallDismissed", false)
                     };
+                    DateTimeOffset ua;
+                    if (DateTimeOffset.TryParse(GetStr(ud, "uninstalledAt", ""), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out ua))
+                        u.UninstalledAt = ua;
                     DateTimeOffset ls;
                     if (DateTimeOffset.TryParse(GetStr(ud, "lastSeen", ""), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out ls))
                         u.LastSeen = ls;
@@ -1129,6 +1137,49 @@ namespace QuotaGuard
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
                 catch { }
+            });
+        }
+
+        public static void AdminActionAsync(string actionType, string targetUserKey, Action<bool, string> onDone)
+        {
+            var cfg = DataStore.LoadConfig();
+            if (string.IsNullOrWhiteSpace(cfg.syncUrl))
+            {
+                if (onDone != null) onDone(false, "لینک گوگل اسکریپت تنظیم نشده است");
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var d = new Dictionary<string, object>
+                    {
+                        { "type", actionType },
+                        { "targetUserKey", targetUserKey ?? "" },
+                        { "adminKey", (cfg.adminKey ?? "").Trim() },
+                        { "updatedAt", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) }
+                    };
+                    string body = DataStore.Serialize(d);
+                    var req = (HttpWebRequest)WebRequest.Create(cfg.syncUrl.Trim());
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 10000;
+                    byte[] bytes = Encoding.UTF8.GetBytes(body);
+                    using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string text = sr.ReadToEnd();
+                        var res = DataStore.TryParseJson(text);
+                        bool ok = res != null && DataStore.GetBool(res, "ok", false);
+                        string err = res != null ? DataStore.GetStr(res, "error", "") : "";
+                        if (onDone != null) onDone(ok, err);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (onDone != null) onDone(false, ex.Message);
+                }
             });
         }
 
@@ -3249,7 +3300,12 @@ namespace QuotaGuard
 
             TextBlock exitLabel;
             btnExit = BuildMenuItem("خروج", "M9,4 H5 A2,2 0 0,0 3,6 V16 A2,2 0 0,0 5,18 H9 M14,15 L18,11 L14,7 M18,11 H9", out exitLabel);
-            btnExit.Click += delegate { Hide(); guard.Shutdown(); };
+            btnExit.Click += delegate
+            {
+                if (!DataStore.LoadConfig().adminUnlocked) return;
+                Hide();
+                guard.Shutdown();
+            };
             stack.Children.Add(btnExit);
 
             rootCard.Child = stack;
@@ -3356,6 +3412,9 @@ namespace QuotaGuard
             ApplyMenuButtonStyle(btnDashboard, pal, false);
             ApplyMenuButtonStyle(btnSnooze, pal, false);
             ApplyMenuButtonStyle(btnExit, pal, true);
+            bool canExit = cfg.adminUnlocked;
+            btnExit.Visibility = canExit ? Visibility.Visible : Visibility.Collapsed;
+            divider.Visibility = canExit ? Visibility.Visible : Visibility.Collapsed;
 
             snoozeLabel.Text = DataStore.IsMuted(cfg) ? "لغو مکث هشدارها" : "مکث ۳۰ دقیقه‌ای هشدارها";
 
@@ -5980,6 +6039,85 @@ namespace QuotaGuard
         void RenderExpandableAdminUsers(List<TeamUserSummary> users, List<ConversationInfo> adminChats, GuardConfig cfg)
         {
             adminUsersList.Children.Clear();
+
+            // Show uninstall warning cards for users who removed the app
+            foreach (var u in users)
+            {
+                if (!u.Uninstalled || u.UninstallDismissed) continue;
+                string uk = !string.IsNullOrWhiteSpace(u.UserKey) ? u.UserKey : ((u.UserName ?? "") + "@" + (u.MachineId ?? ""));
+                string displayName = string.IsNullOrWhiteSpace(u.UserName) ? "کاربر" : u.UserName;
+                string displayMach = string.IsNullOrWhiteSpace(u.MachineId) ? "" : (" (" + u.MachineId + ")");
+
+                var warnCard = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(254, 242, 242)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(252, 165, 165)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(14, 11, 14, 11),
+                    Margin = new Thickness(0, 0, 0, 10)
+                };
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                textStack.Children.Add(new TextBlock
+                {
+                    Text = "هشدار: کاربر " + displayName + displayMach + " نرم‌افزار را حذف (آنیستال) کرده است!",
+                    FontSize = 12,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(153, 27, 27)),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                textStack.Children.Add(new TextBlock
+                {
+                    Text = "می‌خواهید از لیست کاربران حذف شود یا منتظر بمانید مجدد فعالش کند؟",
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Color.FromRgb(127, 29, 29)),
+                    Margin = new Thickness(0, 3, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                Grid.SetColumn(textStack, 0);
+                row.Children.Add(textStack);
+
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+                var btnDelete = MakeSmallButton("حذف از لیست", Color.FromRgb(185, 28, 28), Colors.White);
+                btnDelete.Margin = new Thickness(0, 0, 6, 0);
+                btnDelete.Click += delegate
+                {
+                    btnDelete.IsEnabled = false;
+                    CloudSync.AdminActionAsync("admin_delete_user", uk, delegate(bool ok, string err)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            if (ok) SyncWithCloud(true);
+                            else { btnDelete.IsEnabled = true; footerStatus.Text = string.IsNullOrEmpty(err) ? "خطا در حذف کاربر" : err; }
+                        }));
+                    });
+                };
+                var btnWait = MakeSmallButton("منتظر بمانم", Colors.White, Color.FromRgb(127, 29, 29));
+                btnWait.Click += delegate
+                {
+                    btnWait.IsEnabled = false;
+                    CloudSync.AdminActionAsync("admin_dismiss_uninstall", uk, delegate(bool ok, string err)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            if (ok) SyncWithCloud(true);
+                            else { btnWait.IsEnabled = true; footerStatus.Text = string.IsNullOrEmpty(err) ? "خطا در ثبت تصمیم" : err; }
+                        }));
+                    });
+                };
+                btns.Children.Add(btnDelete);
+                btns.Children.Add(btnWait);
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(btns);
+
+                warnCard.Child = row;
+                adminUsersList.Children.Add(warnCard);
+            }
+
             if (users.Count == 0)
             {
                 adminUsersList.Children.Add(EmptyNotice("هنوز کاربری ثبت نشده است."));
@@ -7869,7 +8007,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.3.0";
+        public const string CurrentVersion = "2.4.0";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
 
