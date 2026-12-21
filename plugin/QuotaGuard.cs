@@ -4107,6 +4107,7 @@ namespace QuotaGuard
         readonly Button btnCopyGasCode;
 
         readonly Border adminSettingsCard;
+        readonly StackPanel syncUrlSection;
         readonly CheckBox chkAdminNotifyOthers;
         readonly PasswordBox txtNewAdminKey;
 
@@ -4296,6 +4297,7 @@ namespace QuotaGuard
             btnCopyGasCode = (Button)root.FindName("BtnCopyGasCode");
 
             adminSettingsCard = (Border)root.FindName("AdminSettingsCard");
+            syncUrlSection = (StackPanel)root.FindName("SyncUrlSection");
             chkAdminNotifyOthers = (CheckBox)root.FindName("ChkAdminNotifyOthers");
             txtNewAdminKey = (PasswordBox)root.FindName("TxtNewAdminKey");
 
@@ -4821,6 +4823,7 @@ namespace QuotaGuard
             navAdmin.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
             adminNavDivider.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
             btnCopyGasCode.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
+            if (syncUrlSection != null) syncUrlSection.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
             adminSettingsCard.Visibility = isAdmin ? Visibility.Visible : Visibility.Collapsed;
             if (!isAdmin && activeView == "admin") SwitchView("overview");
 
@@ -5811,12 +5814,25 @@ namespace QuotaGuard
                 insightPeakDayMeta.Text = "داده‌ای در ۷ روز اخیر ثبت نشده";
             }
 
-            // 4. Model Breakdown (top 4 models by token share)
+            // Scope both Models Breakdown and Burn Drivers strictly to the current Iranian week (Saturday through Friday)
+            DateTime curWeekToday = DateTime.Now.Date;
+            int daysSinceSat = ((int)curWeekToday.DayOfWeek - (int)DayOfWeek.Saturday + 7) % 7;
+            DateTime currentWeekStart = curWeekToday.AddDays(-daysSinceSat);
+            DateTime currentWeekEnd = currentWeekStart.AddDays(7);
+            var currentWeekChats = new List<ConversationInfo>();
+            foreach (var c in activeChats)
+            {
+                DateTime cd = c.UpdatedAt.ToLocalTime().Date;
+                if (cd >= currentWeekStart && cd <= curWeekToday && cd < currentWeekEnd)
+                    currentWeekChats.Add(c);
+            }
+
+            // 4. Model Breakdown (top 4 models by token share in current week)
             modelBreakdownList.Children.Clear();
             var modelWeights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var modelHeavy = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             long totalWeight = 0;
-            foreach (var c in activeChats)
+            foreach (var c in currentWeekChats)
             {
                 string m = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
                 long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
@@ -5881,10 +5897,10 @@ namespace QuotaGuard
                 }
             }
 
-            // 5. Burn Drivers (concrete non-zero counts)
+            // 5. Burn Drivers (concrete non-zero counts in current week, Gemini-styled frosted rows)
             burnDriversList.Children.Clear();
             int heavyChats = 0, longChats = 0, cmdTotal = 0, browseTotal = 0, visionTotal = 0, subTotal = 0;
-            foreach (var c in activeChats)
+            foreach (var c in currentWeekChats)
             {
                 if (c.IsHeavy) heavyChats++;
                 if (c.Steps >= cfg.warnSteps) longChats++;
@@ -5903,7 +5919,21 @@ namespace QuotaGuard
 
             if (drivers.Count == 0)
             {
-                burnDriversList.Children.Add(new TextBlock { Text = "مورد پرمصرفی ثبت نشده", FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)) });
+                burnDriversList.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(64, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Child = new TextBlock
+                    {
+                        Text = "مورد پرمصرفی در هفته جاری ثبت نشده",
+                        FontSize = 11.5,
+                        Foreground = new SolidColorBrush(Color.FromArgb(230, 255, 255, 255)),
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    }
+                });
             }
             else
             {
@@ -5911,17 +5941,41 @@ namespace QuotaGuard
                 for (int i = 0; i < take; i++)
                 {
                     var d = drivers[i];
-                    var row = new Grid { Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 0) };
+                    var row = new Grid();
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    var k = new TextBlock { Text = d.Key, FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromRgb(74, 71, 92)) };
-                    var v = new TextBlock { Text = d.Value, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(28, 13, 49)) };
+                    var k = new TextBlock
+                    {
+                        Text = d.Key,
+                        FontSize = 12,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = new SolidColorBrush(Color.FromArgb(240, 255, 255, 255)),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    var v = new TextBlock
+                    {
+                        Text = d.Value,
+                        FontSize = 12.5,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = Brushes.White,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
                     Grid.SetColumn(k, 0);
                     Grid.SetColumn(v, 1);
                     row.Children.Add(k);
                     row.Children.Add(v);
-                    burnDriversList.Children.Add(row);
+
+                    burnDriversList.Children.Add(new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
+                        BorderBrush = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(11),
+                        Padding = new Thickness(13, 8, 13, 8),
+                        Margin = new Thickness(0, i == 0 ? 0 : 7, 0, 0),
+                        Child = row
+                    });
                 }
             }
         }
@@ -8080,7 +8134,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.2";
+        public const string CurrentVersion = "2.5.3";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
         static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }

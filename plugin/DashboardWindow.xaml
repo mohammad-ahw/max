@@ -473,16 +473,55 @@
 
               <Border Grid.Column="0" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="16" Padding="20,16">
                 <StackPanel>
-                  <TextBlock Text="مدل‌ها" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" Margin="0,0,0,10"/>
+                  <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="مدل‌ها" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="هفته جاری" FontSize="10" Foreground="#8A87A0" VerticalAlignment="Center"/>
+                  </Grid>
                   <StackPanel Name="ModelBreakdownList"/>
                 </StackPanel>
               </Border>
 
-              <Border Grid.Column="2" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="16" Padding="20,16">
-                <StackPanel>
-                  <TextBlock Text="عوامل مصرف" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" Margin="0,0,0,10"/>
-                  <StackPanel Name="BurnDriversList"/>
-                </StackPanel>
+              <!-- Gemini-Inspired Burn Drivers Card -->
+              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True">
+                <Border.Background>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#0B3B9E" Offset="0"/>
+                    <GradientStop Color="#1658D8" Offset="0.52"/>
+                    <GradientStop Color="#2B7FFF" Offset="1"/>
+                  </LinearGradientBrush>
+                </Border.Background>
+                <Border.Effect>
+                  <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.16" Color="#0B3B9E"/>
+                </Border.Effect>
+                <Grid>
+                  <!-- Subtle Gemini blueprint grid lines -->
+                  <Border BorderBrush="#26FFFFFF" BorderThickness="1,0,0,0" Margin="20,0,0,0" IsHitTestVisible="False"/>
+                  <Border BorderBrush="#26FFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,14" IsHitTestVisible="False"/>
+
+                  <StackPanel Margin="22,18,22,20">
+                    <Grid Margin="0,0,0,14">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Data="M12,1.5 L14.6,9.4 L22.5,12 L14.6,14.6 L12,22.5 L9.4,14.6 L1.5,12 L9.4,9.4 Z"
+                              Fill="White" Width="17" Height="17" Stretch="Uniform"
+                              VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock Text="عوامل مصرف" FontSize="14.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                      </StackPanel>
+                      <Border Grid.Column="1" Background="#2BFFFFFF" BorderBrush="#40FFFFFF" BorderThickness="1"
+                              CornerRadius="10" Padding="9,3" VerticalAlignment="Center">
+                        <TextBlock Text="هفته جاری" FontSize="10" FontWeight="SemiBold" Foreground="White"/>
+                      </Border>
+                    </Grid>
+                    <StackPanel Name="BurnDriversList"/>
+                  </StackPanel>
+                </Grid>
               </Border>
             </Grid>
           </Grid>
@@ -629,14 +668,16 @@
               </Grid>
               <WrapPanel Name="WorkEmailChipsPanel" Orientation="Horizontal" Margin="0,0,0,10"/>
 
-              <TextBlock Text="لینک همگام‌سازی" FontSize="12" Foreground="#64617A" Margin="0,2,0,4"/>
-              <TextBox Name="TxtSyncUrl" FlowDirection="LeftToRight" Padding="9,6" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,10"/>
-              <StackPanel Orientation="Horizontal">
-                <Button Name="BtnTestSync" Content="تست اتصال" Cursor="Hand" Height="34" Padding="14,0"
-                        Background="#F4F3FD" Foreground="#421E75" BorderBrush="#DFDCF9" BorderThickness="1" FontSize="12" FontWeight="SemiBold" Margin="0,0,8,0"/>
-                <Button Name="BtnCopyGasCode" Content="کپی کد Google Apps Script" Cursor="Hand" Height="34" Padding="14,0"
-                        Background="White" Foreground="#4A475C" BorderBrush="#D8DCF0" BorderThickness="1" FontSize="12" FontWeight="SemiBold" Visibility="Collapsed"/>
-                <TextBlock Name="SyncStatusMsg" Text="" VerticalAlignment="Center" Margin="12,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#421E75"/>
+              <StackPanel Name="SyncUrlSection" Visibility="Collapsed">
+                <TextBlock Text="لینک همگام‌سازی" FontSize="12" Foreground="#64617A" Margin="0,2,0,4"/>
+                <TextBox Name="TxtSyncUrl" FlowDirection="LeftToRight" Padding="9,6" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,10"/>
+                <StackPanel Orientation="Horizontal">
+                  <Button Name="BtnTestSync" Content="تست اتصال" Cursor="Hand" Height="34" Padding="14,0"
+                          Background="#F4F3FD" Foreground="#421E75" BorderBrush="#DFDCF9" BorderThickness="1" FontSize="12" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                  <Button Name="BtnCopyGasCode" Content="کپی کد Google Apps Script" Cursor="Hand" Height="34" Padding="14,0"
+                          Background="White" Foreground="#4A475C" BorderBrush="#D8DCF0" BorderThickness="1" FontSize="12" FontWeight="SemiBold" Visibility="Collapsed"/>
+                  <TextBlock Name="SyncStatusMsg" Text="" VerticalAlignment="Center" Margin="12,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#421E75"/>
+                </StackPanel>
               </StackPanel>
             </StackPanel>
           </Border>
@@ -768,30 +809,6 @@
               <Button Name="BtnGoToSyncSetup" Grid.Column="1" Content="تنظیمات" Cursor="Hand" Height="28" Padding="12,0"
                       Background="#421E75" Foreground="White" BorderThickness="0" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </Grid>
-          </Border>
-
-          <!-- Admin Multi-Account Filter Card -->
-          <Border Name="AdminFilterCard" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="12" Padding="14,11" Margin="0,0,0,12">
-            <StackPanel>
-              <Grid Margin="0,0,0,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="اکانت‌های انتخابی برای نمایش گزارش ادمین" FontSize="12" FontWeight="Bold" Foreground="#1C0D31" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" Text="خالی = نمایش همه اکانت‌ها" FontSize="10.5" Foreground="#7A778F" VerticalAlignment="Center"/>
-              </Grid>
-              <Grid Margin="0,0,0,4">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBox Name="TxtAdminFilterEmail" Grid.Column="0" FlowDirection="LeftToRight" Padding="9,5" FontSize="12" BorderBrush="#D8DCF0"/>
-                <Button Name="BtnAddAdminFilterEmail" Grid.Column="1" Content="افزودن اکانت" Cursor="Hand" Height="30" Padding="12,0" Margin="6,0,0,0"
-                        Background="#421E75" Foreground="White" BorderThickness="0" FontSize="11.5" FontWeight="SemiBold"/>
-              </Grid>
-              <WrapPanel Name="AdminFilterChipsPanel" Orientation="Horizontal" Margin="0,4,0,0"/>
-            </StackPanel>
           </Border>
 
           <!-- Compact Team KPIs -->
