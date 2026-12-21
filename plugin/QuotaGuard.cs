@@ -5948,7 +5948,8 @@ namespace QuotaGuard
 
             // Fixed header: 4-point Gemini sparkle + "اعلانات" (weight 900 / Black)
             var notifHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 10) };
-            notifHeader.Children.Add(new System.Windows.Shapes.Path
+            var sparkleRotate = new RotateTransform(0);
+            var sparklePath = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M12,1 L14.7,9.3 L23,12 L14.7,14.7 L12,23 L9.3,14.7 L1,12 L9.3,9.3 Z"),
                 Fill = new SolidColorBrush(Color.FromArgb(225, 226, 236, 255)),
@@ -5956,8 +5957,20 @@ namespace QuotaGuard
                 Height = 15,
                 Stretch = Stretch.Uniform,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 7, 0)
-            });
+                Margin = new Thickness(0, 0, 7, 0),
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = sparkleRotate
+            };
+            var sparkleAnim = new DoubleAnimationUsingKeyFrames
+            {
+                RepeatBehavior = RepeatBehavior.Forever
+            };
+            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(0))));
+            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(45, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.5)), new SineEase { EasingMode = EasingMode.EaseInOut }));
+            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(3.0)), new SineEase { EasingMode = EasingMode.EaseInOut }));
+            sparkleAnim.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(4.2))));
+            sparkleRotate.BeginAnimation(RotateTransform.AngleProperty, sparkleAnim);
+            notifHeader.Children.Add(sparklePath);
             notifHeader.Children.Add(new TextBlock
             {
                 Text = "اعلانات",
@@ -5968,7 +5981,15 @@ namespace QuotaGuard
             });
             burnDriversList.Children.Add(notifHeader);
 
-            string bodyMsg;
+            var bodyBlock = new TextBlock
+            {
+                FontSize = 12.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(Color.FromArgb(230, 232, 240, 255)),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 21,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
             string subMeta;
 
             if (topActiveChat != null)
@@ -5976,38 +5997,36 @@ namespace QuotaGuard
                 string fullTitle = string.IsNullOrWhiteSpace(topActiveChat.ChatTitle) ? "گفتگوی فعلی" : topActiveChat.ChatTitle.Trim();
                 if (topActiveChat.Steps >= cfg.warnSteps || topActiveChat.LastTokens >= cfg.warnTokens || topActiveChat.EffectiveTokens >= 1500000)
                 {
-                    if (topActiveChat.EffectiveTokens > 0)
-                        bodyMsg = "این مکالمه بیش از " + DataStore.FormatTokensCompact(topActiveChat.EffectiveTokens) + " مصرف کرده؛ «" + fullTitle + "» را به یک چت جدید منتقل کن.";
-                    else
-                        bodyMsg = "مکالمه «" + fullTitle + "» را به یک چت جدید منتقل کن.";
+                    string innerTitle = fullTitle.StartsWith("ادامه ") ? fullTitle.Substring("ادامه ".Length).Trim() : fullTitle;
+                    if (string.IsNullOrWhiteSpace(innerTitle)) innerTitle = fullTitle;
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run("ادامه «"));
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(innerTitle) { FontWeight = FontWeights.Bold });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run("» را به یک چت جدید منتقل کن."));
                 }
                 else
                 {
-                    bodyMsg = "مکالمه «" + fullTitle + "» روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن.";
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run("مکالمه «"));
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run(fullTitle) { FontWeight = FontWeights.Bold });
+                    bodyBlock.Inlines.Add(new System.Windows.Documents.Run("» روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن."));
                 }
-                subMeta = "امروز · " + DataStore.FormatTokensCompact(topActiveChat.EffectiveTokens) + " · فعال در ۳۰ دقیقه اخیر";
+                subMeta = topActiveChat.EffectiveTokens > 0
+                    ? "این مکالمه بیش از " + DataStore.FormatTokensCompact(topActiveChat.EffectiveTokens) + " مصرف کرده!"
+                    : "امروز · فعال در ۳۰ دقیقه اخیر";
             }
             else if (activeHeavyCount > 0)
             {
-                bodyMsg = "یک گفتگوی امروز روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن.";
+                bodyBlock.Inlines.Add(new System.Windows.Documents.Run("یک گفتگوی امروز روی مدل سنگین فعال است؛ برای کارهای ساده از Helium استفاده کن."));
                 subMeta = "امروز · فعال در ۳۰ دقیقه اخیر";
             }
             else
             {
-                bodyMsg = "فعلا اعلانی نیست \u200E:)\u200E گفتگوهای اخیر در وضعیت مناسبی قرار دارند.";
-                subMeta = "امروز · بدون هشدار فعال";
+                bodyBlock.Inlines.Add(new System.Windows.Documents.Run("فعلا اعلانی نیست "));
+                bodyBlock.Inlines.Add(new System.Windows.Documents.Run(":)") { FlowDirection = FlowDirection.LeftToRight });
+                bodyBlock.Inlines.Add(new System.Windows.Documents.Run(" گفتگوهای اخیر در وضعیت مناسبی قرار دارند."));
+                subMeta = "فعلا اعلانی وجود ندارد";
             }
 
-            burnDriversList.Children.Add(new TextBlock
-            {
-                Text = bodyMsg,
-                FontSize = 12.5,
-                FontWeight = FontWeights.Medium,
-                Foreground = new SolidColorBrush(Color.FromArgb(230, 232, 240, 255)),
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 21,
-                Margin = new Thickness(0, 0, 0, 10)
-            });
+            burnDriversList.Children.Add(bodyBlock);
             burnDriversList.Children.Add(new TextBlock
             {
                 Text = subMeta,
