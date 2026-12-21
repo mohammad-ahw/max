@@ -303,6 +303,35 @@ namespace QuotaGuardHook
                     actionPrompt = CompactPrompt;
                 }
 
+                // 2b. Cumulative conversation burn threshold (matches Dashboard active-chat warning)
+                long totalBurn = GetLong(state, "totalBurnTokens", 0);
+                long burnWarnStep = strict ? 1200000L : 1500000L;
+                long lastBurnWarned = GetLong(state, "lastBurnWarnedTokens", 0);
+                if (totalBurn >= burnWarnStep && (lastBurnWarned == 0 || (totalBurn - lastBurnWarned) >= burnWarnStep) && !tokenLine)
+                {
+                    string burnText = FormatTokensCompact(totalBurn);
+                    lines.Add("این مکالمه بیش از " + burnText + " مصرف کرده؛ بهتر است آن را به یک چت جدید منتقل کنی.");
+                    state["lastBurnWarnedTokens"] = totalBurn;
+                    tokenLine = true;
+                    bool isCriticalBurn = totalBurn >= burnWarnStep * 2;
+                    if (isCriticalBurn || tone == "clay")
+                    {
+                        tone = "clay";
+                        tag = "مصرف بحرانی";
+                        if (string.IsNullOrEmpty(headline)) headline = "مصرف این گفتگو بحرانی شده";
+                    }
+                    else
+                    {
+                        tone = "amber";
+                        tag = "مصرف بالا";
+                        if (string.IsNullOrEmpty(headline)) headline = "مصرف این گفتگو بالا رفته";
+                    }
+                    if (string.IsNullOrEmpty(burnReason)) burnReason = "مصرف بیش از " + burnText + " در گفتگو";
+                    if (string.IsNullOrEmpty(suggestion)) suggestion = "بهتر است همین‌جا /compact بزنی یا خلاصه کار را کپی کنی و در گفتگوی تازه ادامه دهی.";
+                    actionLabel = isCriticalBurn ? "کپی پرامپت خلاصه‌سازی" : "کپی دستور /compact";
+                    actionPrompt = isCriticalBurn ? HandoffPrompt : CompactPrompt;
+                }
+
                 // 3. Long conversation (actionable: /compact or new chat)
                 if (isLong && !GetBool(state, "warnedLong", false) && !tokenLine)
                 {
@@ -1105,6 +1134,20 @@ namespace QuotaGuardHook
             return GetStr(hook, "tool_name", "");
         }
 
+        static string ToPersianDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return s;
+            return s.Replace('0', '۰').Replace('1', '۱').Replace('2', '۲').Replace('3', '۳').Replace('4', '۴')
+                    .Replace('5', '۵').Replace('6', '۶').Replace('7', '۷').Replace('8', '۸').Replace('9', '۹');
+        }
+
+        static string FormatTokensCompact(long tokens)
+        {
+            if (tokens >= 1000000L) return ToPersianDigits((tokens / 1000000.0).ToString("0.#", CultureInfo.InvariantCulture)) + " میلیون توکن";
+            if (tokens >= 1000L) return ToPersianDigits(Math.Round(tokens / 1000.0).ToString("0", CultureInfo.InvariantCulture)) + " هزار توکن";
+            return ToPersianDigits(tokens.ToString(CultureInfo.InvariantCulture)) + " توکن";
+        }
+
         static string GetStateDir()
         {
             string env = Environment.GetEnvironmentVariable("PLUGIN_DATA");
@@ -1211,6 +1254,7 @@ namespace QuotaGuardHook
                 { "lastParsedOffset", 0L },
                 { "parsedTurns", 0 },
                 { "lastCritTokens", 0L },
+                { "lastBurnWarnedTokens", 0L },
                 { "lastPromptHash", "" },
                 { "steps", 0 },
                 { "warnedLong", false },

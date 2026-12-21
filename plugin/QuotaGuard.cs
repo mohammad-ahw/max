@@ -5976,7 +5976,10 @@ namespace QuotaGuard
                 string fullTitle = string.IsNullOrWhiteSpace(topActiveChat.ChatTitle) ? "گفتگوی فعلی" : topActiveChat.ChatTitle.Trim();
                 if (topActiveChat.Steps >= cfg.warnSteps || topActiveChat.LastTokens >= cfg.warnTokens || topActiveChat.EffectiveTokens >= 1500000)
                 {
-                    bodyMsg = "مکالمه «" + fullTitle + "» را به یک چت جدید منتقل کن.";
+                    if (topActiveChat.EffectiveTokens > 0)
+                        bodyMsg = "این مکالمه بیش از " + DataStore.FormatTokensCompact(topActiveChat.EffectiveTokens) + " مصرف کرده؛ «" + fullTitle + "» را به یک چت جدید منتقل کن.";
+                    else
+                        bodyMsg = "مکالمه «" + fullTitle + "» را به یک چت جدید منتقل کن.";
                 }
                 else
                 {

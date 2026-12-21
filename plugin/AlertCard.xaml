@@ -29,10 +29,14 @@
 
         <!-- Title + Subtle Subtitle -->
         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="11,0,8,0">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Ellipse Name="AlertDot" Width="7" Height="7" Fill="#D97706" VerticalAlignment="Center" Margin="0,1,6,0"/>
-            <TextBlock Name="AlertHeading" Text="مصرف این گفتگو بالا رفته" FontSize="13.5" FontWeight="Bold" Foreground="#1C0D31" TextTrimming="CharacterEllipsis"/>
-          </StackPanel>
+          <Grid VerticalAlignment="Center">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Ellipse Name="AlertDot" Grid.Column="0" Width="7" Height="7" Fill="#D97706" VerticalAlignment="Center" Margin="0,1,6,0"/>
+            <TextBlock Name="AlertHeading" Grid.Column="1" Text="مصرف این گفتگو بالا رفته" FontSize="13.5" FontWeight="Bold" Foreground="#1C0D31" TextTrimming="CharacterEllipsis"/>
+          </Grid>
           <TextBlock Name="ContextSubtitle" Text="" FontSize="11" Foreground="#8A87A0" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
 
