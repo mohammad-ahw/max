@@ -1,4 +1,4 @@
-﻿// o:\OpenCode\AntiGravity\quota-guard\plugin\QuotaGuard.cs
+// o:\OpenCode\AntiGravity\quota-guard\plugin\QuotaGuard.cs
 // اپ دسکتاپ ادمین و سینی سیستم «مکث» با طراحی مینیمال و همگام‌سازی گوگل درایو.
 
 using System;
@@ -1311,6 +1311,9 @@ namespace QuotaGuard
                     {
                         if (AppUpdater.State == UpdateState.Available)
                         {
+                            bool shouldAutoInstall = AppUpdater.HasPendingUpdateFlag();
+                            AppUpdater.MarkUpdatePending(AppUpdater.LatestVersion);
+
                             if (dashboard == null) dashboard = new DashboardWindow(this);
                             dashboard.RefreshUpdateButton();
                             if (!dashboard.IsVisible)
@@ -1318,7 +1321,29 @@ namespace QuotaGuard
                                 dashboard.Show();
                                 dashboard.Activate();
                             }
-                            if (tray != null)
+
+                            if (shouldAutoInstall)
+                            {
+                                // User skipped updating in the previous launch: auto-download and auto-install now.
+                                AppUpdater.DownloadAsync(delegate
+                                {
+                                    app.Dispatcher.BeginInvoke(new Action(delegate
+                                    {
+                                        if (dashboard != null) dashboard.RefreshUpdateButton();
+                                        if (AppUpdater.State == UpdateState.ReadyToInstall)
+                                        {
+                                            AppUpdater.InstallAndRestart(delegate
+                                            {
+                                                app.Dispatcher.BeginInvoke(new Action(delegate
+                                                {
+                                                    try { Application.Current.Shutdown(); } catch { Environment.Exit(0); }
+                                                }));
+                                            });
+                                        }
+                                    }));
+                                });
+                            }
+                            else if (tray != null)
                             {
                                 try
                                 {
@@ -8055,9 +8080,25 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.1";
+        public const string CurrentVersion = "2.5.2";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
+        static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }
+
+        public static bool HasPendingUpdateFlag()
+        {
+            try { return File.Exists(PendingFlagPath); } catch { return false; }
+        }
+
+        public static void MarkUpdatePending(string version)
+        {
+            try { File.WriteAllText(PendingFlagPath, version ?? "", Encoding.UTF8); } catch { }
+        }
+
+        public static void ClearPendingFlag()
+        {
+            try { if (File.Exists(PendingFlagPath)) File.Delete(PendingFlagPath); } catch { }
+        }
 
         public static bool HasPendingSuccessNotice()
         {
@@ -8070,6 +8111,7 @@ namespace QuotaGuard
             {
                 if (!File.Exists(SuccessFlagPath)) return false;
                 File.Delete(SuccessFlagPath);
+                ClearPendingFlag();
                 return true;
             }
             catch { return false; }
