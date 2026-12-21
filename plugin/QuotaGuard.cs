@@ -4960,7 +4960,7 @@ namespace QuotaGuard
             double workAvg = workDayActiveCount > 0 ? (double)workDayActiveSum / workDayActiveCount : 0;
             double baselineDaily = cfg.dailyBudgetTokens > 0
                 ? (double)cfg.dailyBudgetTokens
-                : (workAvg > 0 ? Math.Max(900000.0, Math.Min(1800000.0, workAvg)) : 1200000.0);
+                : 20000000.0;
 
             int active3dDays = 0;
             for (int i = 4; i < 7; i++) if (weekBurns[i] > 0) active3dDays++;
@@ -4991,37 +4991,22 @@ namespace QuotaGuard
                 statusColor = detectedTheme.Accent;
                 mascotMode = "rest";
             }
-            else if (sharedCurrent5hBurn >= burstThreshold * 1.35 || (critChatsToday > 0 && sharedCurrent5hBurn >= burstThreshold * 0.9))
-            {
-                statusText = "نیاز به کنترل";
-                statusNote = "مصرف ۵ ساعت اخیر: " + DataStore.FormatTokensCompact(sharedCurrent5hBurn) + " · با /compact یا چت تازه فشار را کم کن";
-                statusColor = detectedTheme.IsDark ? Color.FromRgb(252, 165, 165) : Color.FromRgb(220, 38, 38);
-                mascotMode = "clay";
-            }
-            else if (sharedCurrent5hBurn >= burstThreshold * 0.8 || todayBurn >= baselineDaily * 1.15 || critChatsToday > 0)
-            {
-                statusText = "پرمصرف";
-                statusNote = critChatsToday > 0
-                    ? DataStore.FormatNumber(critChatsToday) + " گفتگوی بحرانی امروز · خلاصه‌سازی یا مدل سبک‌تر پیشنهاد می‌شود"
-                    : "۵ ساعت اخیر: " + DataStore.FormatTokensCompact(sharedCurrent5hBurn) + " · برای کارهای ساده از مدل سبک‌تر استفاده کن";
-                statusColor = detectedTheme.IsDark ? Color.FromRgb(251, 191, 36) : Color.FromRgb(217, 119, 6);
-                mascotMode = "amber";
-            }
-            else if (improvingTrend || sharedCurrent5hBurn < burstThreshold * 0.45)
-            {
-                statusText = "مطلوب";
-                statusNote = improvingTrend
-                    ? "روند روزهای اخیر کاهشی است (" + DataStore.FormatTokensCompact(todayBurn) + " امروز)"
-                    : "مصرف متعادل (" + DataStore.FormatTokensCompact(myCurrent5hBurn) + " در ۵ ساعت اخیر)";
-                statusColor = detectedTheme.IsDark ? Color.FromRgb(52, 211, 153) : Color.FromRgb(5, 150, 105);
-                mascotMode = "done";
-            }
             else
             {
-                statusText = "عادی";
-                statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + (highChatsToday > 0 ? " · " + DataStore.FormatNumber(highChatsToday) + " گفتگوی پرفشار" : " · در محدوده سالم");
-                statusColor = detectedTheme.IsDark ? Color.FromRgb(56, 189, 248) : Color.FromRgb(2, 132, 199);
-                mascotMode = "done";
+                EvaluateDailyBurn(todayBurn, out statusText, out statusColor, out mascotMode);
+                double todayM = todayBurn / 1000000.0;
+                if (todayM > 35.0)
+                    statusNote = "مصرف امروز از ۳۵ میلیون عبور کرده (" + DataStore.FormatTokensCompact(todayBurn) + ") · فشار بسیار بالا";
+                else if (todayM > 30.0)
+                    statusNote = "مصرف امروز بالای ۳۰ میلیون (" + DataStore.FormatTokensCompact(todayBurn) + ") · سنگین";
+                else if (todayM > 22.0)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · در محدوده پرمصرف (۲۲ تا ۳۰ میلیون)";
+                else if (todayM > 20.0)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · نزدیک به زرد (۲۲ میلیون)";
+                else if (todayM > 18.0)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · مطلوب (۱۸ تا ۲۰ میلیون)";
+                else
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · کاملاً مطلوب (زیر ۱۸ میلیون)";
             }
 
             if (sharedAccountPeers > 1 && sharedCurrent5hBurn > 0)
@@ -5371,6 +5356,69 @@ namespace QuotaGuard
             }
         }
 
+        static Color LerpColor(Color a, Color b, double t)
+        {
+            if (t <= 0) return a;
+            if (t >= 1) return b;
+            return Color.FromRgb(
+                (byte)Math.Round(a.R + (b.R - a.R) * t),
+                (byte)Math.Round(a.G + (b.G - a.G) * t),
+                (byte)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        static void EvaluateDailyBurn(long tokens, out string label, out Color color, out string mascotMode)
+        {
+            double m = tokens / 1000000.0;
+            var green = Color.FromRgb(16, 185, 129);    // #10B981
+            var yellow = Color.FromRgb(234, 179, 8);    // #EAB308
+            var orange = Color.FromRgb(249, 115, 22);   // #F97316
+            var red = Color.FromRgb(239, 68, 68);       // #EF4444
+            var crimson = Color.FromRgb(136, 19, 55);   // #881337 (زرشکی)
+
+            if (m <= 18.0)
+            {
+                color = green;
+                label = "مطلوب";
+                mascotMode = "done";
+            }
+            else if (m <= 20.0)
+            {
+                color = LerpColor(green, yellow, (m - 18.0) / 4.0);
+                label = "مطلوب";
+                mascotMode = "done";
+            }
+            else if (m <= 22.0)
+            {
+                color = LerpColor(green, yellow, (m - 18.0) / 4.0);
+                label = "رو به افزایش";
+                mascotMode = "amber";
+            }
+            else if (m <= 28.0)
+            {
+                color = LerpColor(yellow, orange, (m - 22.0) / 6.0);
+                label = "پرمصرف";
+                mascotMode = "amber";
+            }
+            else if (m <= 30.0)
+            {
+                color = LerpColor(orange, red, (m - 28.0) / 2.0);
+                label = "نزدیک به سنگین";
+                mascotMode = "amber";
+            }
+            else if (m <= 35.0)
+            {
+                color = red;
+                label = "سنگین";
+                mascotMode = "clay";
+            }
+            else
+            {
+                color = LerpColor(red, crimson, Math.Min(1.0, (m - 35.0) / 15.0));
+                label = "بسیار سنگین";
+                mascotMode = "clay";
+            }
+        }
+
         void RenderWeeklyChart(DateTime[] days, long[] burns, bool[] isWork, double baselineDaily, ThemePalette pal)
         {
             if (weeklyChartGrid == null) return;
@@ -5405,7 +5453,7 @@ namespace QuotaGuard
                 bool isPeak = (i == peakIdx && maxBurn > 0);
                 bool workDay = isWork[i];
 
-                // Classify day status
+                // Classify day status using continuous gradient thresholds (18M / 20M / 22M / 28M / 30M / 35M+)
                 string dayStatus;
                 Color barColor;
                 if (burn <= 0)
@@ -5413,30 +5461,10 @@ namespace QuotaGuard
                     dayStatus = "بدون مصرف";
                     barColor = pal.TrackBg;
                 }
-                else if (isPeak && burn >= baselineDaily * 1.15)
-                {
-                    dayStatus = "سنگین‌ترین روز";
-                    barColor = Color.FromRgb(239, 68, 68);
-                }
-                else if (burn >= baselineDaily * 1.25)
-                {
-                    dayStatus = "سنگین";
-                    barColor = Color.FromRgb(239, 68, 68);
-                }
-                else if (burn >= baselineDaily * 0.95)
-                {
-                    dayStatus = "پرمصرف";
-                    barColor = Color.FromRgb(245, 158, 11);
-                }
-                else if (burn <= baselineDaily * 0.65)
-                {
-                    dayStatus = "مطلوب";
-                    barColor = Color.FromRgb(16, 185, 129);
-                }
                 else
                 {
-                    dayStatus = "عادی";
-                    barColor = pal.IsDark ? Color.FromRgb(129, 140, 248) : Color.FromRgb(99, 102, 241);
+                    string dummyMascot;
+                    EvaluateDailyBurn(burn, out dayStatus, out barColor, out dummyMascot);
                 }
 
                 var colGrid = new Grid
@@ -8007,7 +8035,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.4.0";
+        public const string CurrentVersion = "2.5.0";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
 
