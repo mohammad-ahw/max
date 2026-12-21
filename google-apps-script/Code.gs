@@ -53,8 +53,8 @@ function doPost(e) {
     var store = readStore_();
     var nowIso = new Date().toISOString();
 
-    // Admin actions: remove user or dismiss uninstall warning (wait for reactivation)
-    if (payload.type === 'admin_delete_user' || payload.type === 'admin_dismiss_uninstall') {
+    // Admin actions: remove user, remove user email, or dismiss uninstall warning (wait for reactivation)
+    if (payload.type === 'admin_delete_user' || payload.type === 'admin_dismiss_uninstall' || payload.type === 'admin_remove_email') {
       if (ADMIN_KEY && payload.adminKey !== ADMIN_KEY) {
         return jsonOut_({ ok: false, error: 'Unauthorized: invalid admin key' });
       }
@@ -71,6 +71,17 @@ function doPost(e) {
         }
       } else if (payload.type === 'admin_dismiss_uninstall' && store.users[targetKey]) {
         store.users[targetKey].uninstallDismissed = true;
+      } else if (payload.type === 'admin_remove_email' && store.users[targetKey]) {
+        var remEmail = (payload.email || '').toString().trim().toLowerCase();
+        if (remEmail) {
+          var reg = Array.isArray(store.users[targetKey].registeredEmails) ? store.users[targetKey].registeredEmails : [];
+          store.users[targetKey].registeredEmails = reg.filter(function (x) {
+            return (x || '').toString().trim().toLowerCase() !== remEmail;
+          });
+          var remList = Array.isArray(store.users[targetKey].removedEmails) ? store.users[targetKey].removedEmails : [];
+          if (remList.indexOf(remEmail) === -1) remList.push(remEmail);
+          store.users[targetKey].removedEmails = remList;
+        }
       }
       writeStore_(store);
       return jsonOut_({ ok: true, action: payload.type, targetUserKey: targetKey });
@@ -99,6 +110,41 @@ function doPost(e) {
     u.machineId = machineId;
     u.lastSeen = payload.updatedAt || nowIso;
     if (payload.model) u.lastModel = payload.model;
+
+    // Handle email added notification from client
+    if (payload.type === 'email_added') {
+      var addedEmail = (payload.accountEmail || '').toString().trim().toLowerCase();
+      if (addedEmail) {
+        if (!Array.isArray(u.registeredEmails)) u.registeredEmails = [];
+        if (u.registeredEmails.indexOf(addedEmail) === -1) u.registeredEmails.push(addedEmail);
+        if (Array.isArray(u.removedEmails)) {
+          u.removedEmails = u.removedEmails.filter(function (x) {
+            return (x || '').toString().trim().toLowerCase() !== addedEmail;
+          });
+        }
+        store.alerts.unshift({
+          timestamp: payload.updatedAt || nowIso,
+          userName: userName,
+          machineId: machineId,
+          accountEmail: addedEmail,
+          conversationId: '',
+          chatTitle: 'افزودن ایمیل جدید',
+          model: '',
+          tokens: 0,
+          sizeBytes: 0,
+          steps: 0,
+          severity: 'info',
+          tone: 'blue',
+          burnReason: 'کاربر ' + userName + ' ایمیل ' + addedEmail + ' را اضافه کرد.',
+          promptHint: '',
+          suggestion: 'حذف ایمیل فقط از طریق پنل ادمین امکان‌پذیر است.',
+          lines: ['کاربر ' + userName + ' (' + machineId + ') ایمیل ' + addedEmail + ' را به لیست گزارش اضافه کرد.']
+        });
+        if (store.alerts.length > 150) store.alerts = store.alerts.slice(0, 150);
+      }
+      writeStore_(store);
+      return jsonOut_({ ok: true, userKey: userKey, emailAdded: addedEmail });
+    }
 
     // Handle uninstall event from client uninstaller
     if (payload.type === 'uninstall') {
@@ -259,7 +305,12 @@ function doPost(e) {
     }
 
     writeStore_(store);
-    return jsonOut_({ ok: true, userKey: userKey, updatedAt: nowIso });
+    return jsonOut_({
+      ok: true,
+      userKey: userKey,
+      updatedAt: nowIso,
+      removedEmails: Array.isArray(u.removedEmails) ? u.removedEmails : []
+    });
   } catch (err) {
     return jsonOut_({ ok: false, error: err.toString() });
   } finally {

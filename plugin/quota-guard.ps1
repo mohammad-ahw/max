@@ -90,6 +90,7 @@ function Get-StateDir {
 
 function Get-Config([string]$StateDir) {
     $cfg = @{
+        machineId = [string]$env:COMPUTERNAME
         strictMode = (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'strict.flag'))
         mutedUntil = ''
         showPopups = $true
@@ -457,21 +458,36 @@ try {
     $userText = [string]$hook.lastUserInput
     $promptHint = Get-PromptHint $userText
 
-    $warnBytes = [long]$cfg.warnSizeKB * 1024L
-    $stopBytes = [long]$cfg.stopSizeKB * 1024L
-    $warnSteps = [int]$cfg.warnSteps
-    $warnTokens = [long]$cfg.warnTokens
+    # برای تمام سیستم‌ها به جز MSI، تمام آستانه‌های هشدار و مصرف ۱/۴ (۲۵٪) کمتر می‌شوند.
+    # در حالت هشدار سخت‌گیرانه نیز ۲۰٪ دیگر از همه آستانه‌ها کم می‌شود.
+    $machineName = ([string]$cfg.machineId).Trim()
+    if ([string]::IsNullOrWhiteSpace($machineName)) { $machineName = ([string]$env:COMPUTERNAME).Trim() }
+    $machineScale = if ($machineName -ieq 'MSI') { 1.0 } else { 0.75 }
+    $strictScale = if ([bool]$cfg.strictMode) { 0.80 } else { 1.0 }
+    $effScale = $machineScale * $strictScale
+
+    $warnBytes = [long][Math]::Round([long]$cfg.warnSizeKB * 1024L * $effScale)
+    $stopBytes = [long][Math]::Round([long]$cfg.stopSizeKB * 1024L * $effScale)
+    $warnSteps = [Math]::Max(1, [int][Math]::Round([int]$cfg.warnSteps * $effScale))
+    $warnTokens = [long][Math]::Round([long]$cfg.warnTokens * $effScale)
 
     # For the neon model, trigger the long-chat alarm earlier.
     if ($model -match '(?i)neon') {
         $warnBytes = [Math]::Max(1024L, [long]($warnBytes / 2))
         $warnSteps = [Math]::Max(1, [int]($warnSteps / 2))
     }
-    $stopTokens = [long]$cfg.stopTokens
+    $stopTokens = [long][Math]::Round([long]$cfg.stopTokens * $effScale)
 
     # آستانه‌های منطقی برای جلوگیری از هشدار بی‌مورد در چت‌های عادی و کوتاه
-    $hasContext = ($size -ge 786432L) -or ($tokens -ge 220000L) -or ($steps -ge 140)
-    $heavyContext = ($size -ge 1048576L) -or ($tokens -ge 280000L) -or ($steps -ge 160)
+    $hasContextBytes = [long][Math]::Round(786432L * $effScale)
+    $hasContextTokens = [long][Math]::Round(220000L * $effScale)
+    $hasContextSteps = [Math]::Max(1, [int][Math]::Round(140 * $effScale))
+    $heavyContextBytes = [long][Math]::Round(1048576L * $effScale)
+    $heavyContextTokens = [long][Math]::Round(280000L * $effScale)
+    $heavyContextSteps = [Math]::Max(1, [int][Math]::Round(160 * $effScale))
+
+    $hasContext = ($size -ge $hasContextBytes) -or ($tokens -ge $hasContextTokens) -or ($steps -ge $hasContextSteps)
+    $heavyContext = ($size -ge $heavyContextBytes) -or ($tokens -ge $heavyContextTokens) -or ($steps -ge $heavyContextSteps)
 
     $isLong = ($size -ge $warnBytes) -or ($steps -ge $warnSteps)
     $isVeryLong = $size -ge $stopBytes

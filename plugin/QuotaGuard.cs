@@ -549,10 +549,46 @@ namespace QuotaGuard
             return string.Join(", ", list.ToArray());
         }
 
+        public const string ExemptMachineName = "MSI";
+
+        public static double GetThresholdScale(string machineId)
+        {
+            string m = (machineId ?? "").Trim();
+            if (m.Length == 0) m = (Environment.MachineName ?? "").Trim();
+            return string.Equals(m, ExemptMachineName, StringComparison.OrdinalIgnoreCase) ? 1.0 : 0.75;
+        }
+
+        public static double GetEffectiveThresholdScale(string machineId, bool strictMode)
+        {
+            return GetThresholdScale(machineId) * (strictMode ? 0.80 : 1.0);
+        }
+
+        public static List<string> GetSuggestedEmails(GuardConfig cfg)
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> add = delegate(string raw)
+            {
+                string e = (raw ?? "").Trim().ToLowerInvariant();
+                if (e.Length == 0 || !e.Contains("@") || seen.Contains(e)) return;
+                seen.Add(e);
+                result.Add(e);
+            };
+            add(GetActiveAntigravityEmail());
+            try
+            {
+                var locals = LoadLocalConversations(cfg ?? new GuardConfig());
+                foreach (var c in locals) add(c.AccountEmail);
+            }
+            catch { }
+            return result;
+        }
+
         public static bool IsWorkAccount(string activeEmail, string workEmailFilter)
         {
             string filter = (workEmailFilter ?? "").Trim();
-            if (filter.Length == 0) return true;
+            // Opt-in policy: until the user adds at least one email, send nothing.
+            if (filter.Length == 0) return false;
             string email = (activeEmail ?? "").Trim().ToLowerInvariant();
             if (email.Length == 0) return false;
 
@@ -1140,7 +1176,43 @@ namespace QuotaGuard
             });
         }
 
+        public static void NotifyEmailAddedAsync(string email)
+        {
+            var cfg = DataStore.LoadConfig();
+            string clean = (email ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(cfg.syncUrl) || string.IsNullOrWhiteSpace(cfg.userName) || clean.Length == 0) return;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var d = new Dictionary<string, object>
+                    {
+                        { "type", "email_added" },
+                        { "userName", cfg.userName },
+                        { "machineId", string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId },
+                        { "accountEmail", clean },
+                        { "updatedAt", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) }
+                    };
+                    string body = DataStore.Serialize(d);
+                    var req = (HttpWebRequest)WebRequest.Create(cfg.syncUrl.Trim());
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 10000;
+                    byte[] bytes = Encoding.UTF8.GetBytes(body);
+                    using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { }
+                }
+                catch { }
+            });
+        }
+
         public static void AdminActionAsync(string actionType, string targetUserKey, Action<bool, string> onDone)
+        {
+            AdminActionAsync(actionType, targetUserKey, "", onDone);
+        }
+
+        public static void AdminActionAsync(string actionType, string targetUserKey, string email, Action<bool, string> onDone)
         {
             var cfg = DataStore.LoadConfig();
             if (string.IsNullOrWhiteSpace(cfg.syncUrl))
@@ -1156,6 +1228,7 @@ namespace QuotaGuard
                     {
                         { "type", actionType },
                         { "targetUserKey", targetUserKey ?? "" },
+                        { "email", (email ?? "").Trim().ToLowerInvariant() },
                         { "adminKey", (cfg.adminKey ?? "").Trim() },
                         { "updatedAt", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) }
                     };
@@ -1299,66 +1372,32 @@ namespace QuotaGuard
             worker.Start();
 
             bool firstRun = string.IsNullOrWhiteSpace(DataStore.LoadConfig().userName);
-            bool justUpdated = AppUpdater.HasPendingSuccessNotice();
-            if (showOnStart || firstRun || justUpdated) OpenDashboard();
+            if (showOnStart || firstRun) OpenDashboard();
 
-            // Check GitHub for a newer release immediately on launch AND periodically while running.
+            // Clean up any leftover files from previous background updates.
+            AppUpdater.CleanupStaleFiles();
+
+            // Silently check, download, install, and restart in the background when a newer release exists.
             Action checkForUpdate = delegate
             {
                 AppUpdater.CheckAsync(delegate
                 {
-                    app.Dispatcher.BeginInvoke(new Action(delegate
+                    if (AppUpdater.State != UpdateState.Available) return;
+                    AppUpdater.DownloadAsync(delegate
                     {
-                        if (AppUpdater.State == UpdateState.Available)
+                        if (AppUpdater.State != UpdateState.ReadyToInstall) return;
+                        app.Dispatcher.BeginInvoke(new Action(delegate
                         {
-                            bool shouldAutoInstall = AppUpdater.HasPendingUpdateFlag();
-                            AppUpdater.MarkUpdatePending(AppUpdater.LatestVersion);
-
-                            if (dashboard == null) dashboard = new DashboardWindow(this);
-                            dashboard.RefreshUpdateButton();
-                            if (!dashboard.IsVisible)
+                            bool reopenDashboard = (dashboard != null && dashboard.IsVisible);
+                            AppUpdater.InstallAndRestart(reopenDashboard, delegate
                             {
-                                dashboard.Show();
-                                dashboard.Activate();
-                            }
-
-                            if (shouldAutoInstall)
-                            {
-                                // User skipped updating in the previous launch: auto-download and auto-install now.
-                                AppUpdater.DownloadAsync(delegate
+                                app.Dispatcher.BeginInvoke(new Action(delegate
                                 {
-                                    app.Dispatcher.BeginInvoke(new Action(delegate
-                                    {
-                                        if (dashboard != null) dashboard.RefreshUpdateButton();
-                                        if (AppUpdater.State == UpdateState.ReadyToInstall)
-                                        {
-                                            AppUpdater.InstallAndRestart(delegate
-                                            {
-                                                app.Dispatcher.BeginInvoke(new Action(delegate
-                                                {
-                                                    try { Application.Current.Shutdown(); } catch { Environment.Exit(0); }
-                                                }));
-                                            });
-                                        }
-                                    }));
-                                });
-                            }
-                            else if (tray != null)
-                            {
-                                try
-                                {
-                                    tray.ShowBalloonTip(5000, "مکث — آپدیت موجود است",
-                                        "نسخه " + AppUpdater.LatestVersion + " منتشر شده است. برای دانلود و نصب کلیک کنید.",
-                                        WinForms.ToolTipIcon.Info);
-                                }
-                                catch { }
-                            }
-                        }
-                        else if (dashboard != null)
-                        {
-                            dashboard.RefreshUpdateButton();
-                        }
-                    }));
+                                    try { Application.Current.Shutdown(); } catch { Environment.Exit(0); }
+                                }));
+                            });
+                        }));
+                    });
                 });
             };
             checkForUpdate();
@@ -1577,6 +1616,7 @@ namespace QuotaGuard
                 if (isSelf) continue;
 
                 bool isCrit = string.Equals(a.Severity, "critical", StringComparison.OrdinalIgnoreCase);
+                bool isInfo = string.Equals(a.Severity, "info", StringComparison.OrdinalIgnoreCase);
                 string body = !string.IsNullOrWhiteSpace(a.BurnReason)
                     ? a.BurnReason
                     : (a.Lines != null && a.Lines.Count > 0 ? a.Lines[0] : "مصرف این گفتگو بالا رفته است.");
@@ -1585,11 +1625,11 @@ namespace QuotaGuard
                     ConversationId = a.ConversationId ?? "",
                     ChatTitle = (a.UserName ?? "کاربر") + (!string.IsNullOrWhiteSpace(a.ChatTitle) ? " · " + a.ChatTitle : ""),
                     Model = a.Model ?? "",
-                    Headline = isCrit ? "هشدار بحرانی تیم" : "هشدار مصرف تیم",
+                    Headline = isCrit ? "هشدار بحرانی تیم" : isInfo ? "اعلان جدید تیم" : "هشدار مصرف تیم",
                     Text = body,
-                    Tone = isCrit ? "clay" : "amber",
-                    Tag = isCrit ? "بحرانی" : "مصرف بالا",
-                    PressurePercent = isCrit ? 92 : 68
+                    Tone = isCrit ? "clay" : isInfo ? "blue" : "amber",
+                    Tag = isCrit ? "بحرانی" : isInfo ? "ایمیل جدید" : "مصرف بالا",
+                    PressurePercent = isCrit ? 92 : isInfo ? 35 : 68
                 });
                 break;
             }
@@ -3477,12 +3517,12 @@ namespace QuotaGuard
                 }
             }
 
-            double strictScale = cfg.strictMode ? 0.75 : 1.0;
+            double strictScale = DataStore.GetEffectiveThresholdScale(cfg.machineId, cfg.strictMode);
             long effWarnTok = (long)Math.Round(cfg.warnTokens * strictScale);
             long effStopTok = (long)Math.Round(cfg.stopTokens * strictScale);
             long effWarnBytes = (long)Math.Round(cfg.warnSizeKB * 1024L * strictScale);
             long effStopBytes = (long)Math.Round(cfg.stopSizeKB * 1024L * strictScale);
-            int effWarnSteps = (int)Math.Round(cfg.warnSteps * strictScale);
+            int effWarnSteps = Math.Max(1, (int)Math.Round(cfg.warnSteps * strictScale));
 
             if (focusChat == null)
             {
@@ -4031,40 +4071,13 @@ namespace QuotaGuard
         readonly Border snoozeSwitchTrack;
         readonly Border snoozeSwitchKnob;
         readonly TranslateTransform snoozeKnobTrans;
-        readonly Button btnUpdate;
-        readonly Ellipse updateDot;
-        readonly TextBlock updateBtnText;
-        readonly Grid mainShell;
-        readonly Grid updateOverlay;
-        readonly Border updateCard;
-        readonly ScaleTransform updateCardScale;
-        readonly Ellipse updateIconPulse;
-        readonly ScaleTransform updatePulseScale;
-        readonly Ellipse updateSpinnerRing;
-        readonly RotateTransform updateSpinnerRotate;
-        readonly Border updateIconBg;
-        readonly System.Windows.Shapes.Path updateIconDownload;
-        readonly System.Windows.Shapes.Path updateIconCheck;
-        readonly Border updateVersionPill;
-        readonly TextBlock updateOverlayVersion;
-        readonly TextBlock updateOverlayTitle;
-        readonly TextBlock updateOverlayDesc;
-        readonly StackPanel updateProgressWrap;
-        readonly TextBlock updateProgressPct;
-        readonly ProgressBar updateProgressBar;
-        readonly Button btnOverlayUpdate;
-        readonly TextBlock updateOverlayStatus;
-        bool showingUpdateSuccess = false;
-        bool updateOverlayShown = false;
-        bool updateSpinnerActive = false;
-        bool updatePulseActive = false;
-        DispatcherTimer updateSuccessTimer;
         bool? lastStrictUiState;
         bool? lastSnoozeUiState;
         readonly Border syncSetupBanner;
 
         readonly TextBlock kpiStatusLabel;
         readonly TextBlock kpiPressureChats;
+        readonly TextBlock todayEmailBreakdownText;
         readonly TextBlock kpiHeavyRatio;
         readonly TextBlock kpiTotalTokens;
         readonly Panel liveChatsList;
@@ -4122,6 +4135,8 @@ namespace QuotaGuard
         readonly Button btnAddWorkEmail;
         readonly Button btnAddActiveWorkEmail;
         readonly WrapPanel workEmailChipsPanel;
+        readonly WrapPanel workEmailSuggestPanel;
+        readonly WrapPanel onboardEmailSuggestPanel;
         readonly TextBox txtAdminFilterEmail;
         readonly Button btnAddAdminFilterEmail;
         readonly WrapPanel adminFilterChipsPanel;
@@ -4229,33 +4244,11 @@ namespace QuotaGuard
             snoozeSwitchTrack = (Border)root.FindName("SnoozeSwitchTrack");
             snoozeSwitchKnob = (Border)root.FindName("SnoozeSwitchKnob");
             snoozeKnobTrans = (TranslateTransform)root.FindName("SnoozeKnobTrans");
-            btnUpdate = (Button)root.FindName("BtnUpdate");
-            updateDot = (Ellipse)root.FindName("UpdateDot");
-            updateBtnText = (TextBlock)root.FindName("UpdateBtnText");
-            mainShell = (Grid)root.FindName("MainShell");
-            updateOverlay = (Grid)root.FindName("UpdateOverlay");
-            updateCard = (Border)root.FindName("UpdateCard");
-            updateCardScale = updateCard != null ? updateCard.RenderTransform as ScaleTransform : null;
-            updateIconPulse = (Ellipse)root.FindName("UpdateIconPulse");
-            updatePulseScale = updateIconPulse != null ? updateIconPulse.RenderTransform as ScaleTransform : null;
-            updateSpinnerRing = (Ellipse)root.FindName("UpdateSpinnerRing");
-            updateSpinnerRotate = updateSpinnerRing != null ? updateSpinnerRing.RenderTransform as RotateTransform : null;
-            updateIconBg = (Border)root.FindName("UpdateIconBg");
-            updateIconDownload = (System.Windows.Shapes.Path)root.FindName("UpdateIconDownload");
-            updateIconCheck = (System.Windows.Shapes.Path)root.FindName("UpdateIconCheck");
-            updateVersionPill = (Border)root.FindName("UpdateVersionPill");
-            updateOverlayVersion = (TextBlock)root.FindName("UpdateOverlayVersion");
-            updateOverlayTitle = (TextBlock)root.FindName("UpdateOverlayTitle");
-            updateOverlayDesc = (TextBlock)root.FindName("UpdateOverlayDesc");
-            updateProgressWrap = (StackPanel)root.FindName("UpdateProgressWrap");
-            updateProgressPct = (TextBlock)root.FindName("UpdateProgressPct");
-            updateProgressBar = (ProgressBar)root.FindName("UpdateProgressBar");
-            btnOverlayUpdate = (Button)root.FindName("BtnOverlayUpdate");
-            updateOverlayStatus = (TextBlock)root.FindName("UpdateOverlayStatus");
             syncSetupBanner = (Border)root.FindName("SyncSetupBanner");
 
             kpiStatusLabel = (TextBlock)root.FindName("KpiStatusLabel");
             kpiPressureChats = (TextBlock)root.FindName("KpiPressureChats");
+            todayEmailBreakdownText = (TextBlock)root.FindName("TodayEmailBreakdownText");
             kpiHeavyRatio = (TextBlock)root.FindName("KpiHeavyRatio");
             kpiTotalTokens = (TextBlock)root.FindName("KpiTotalTokens");
             liveChatsList = (Panel)root.FindName("LiveChatsList");
@@ -4311,6 +4304,8 @@ namespace QuotaGuard
             btnAddWorkEmail = (Button)root.FindName("BtnAddWorkEmail");
             btnAddActiveWorkEmail = (Button)root.FindName("BtnAddActiveWorkEmail");
             workEmailChipsPanel = (WrapPanel)root.FindName("WorkEmailChipsPanel");
+            workEmailSuggestPanel = (WrapPanel)root.FindName("WorkEmailSuggestPanel");
+            onboardEmailSuggestPanel = (WrapPanel)root.FindName("OnboardEmailSuggestPanel");
             txtAdminFilterEmail = (TextBox)root.FindName("TxtAdminFilterEmail");
             btnAddAdminFilterEmail = (Button)root.FindName("BtnAddAdminFilterEmail");
             adminFilterChipsPanel = (WrapPanel)root.FindName("AdminFilterChipsPanel");
@@ -4340,27 +4335,6 @@ namespace QuotaGuard
             if (btnAiAll != null) btnAiAll.Click += delegate { selectedAiFilter = "all"; RefreshData(); };
             if (btnAiAgy != null) btnAiAgy.Click += delegate { selectedAiFilter = "antigravity"; RefreshData(); };
             if (btnAiClaude != null) btnAiClaude.Click += delegate { selectedAiFilter = "claude-code"; RefreshData(); };
-
-            if (btnUpdate != null)
-            {
-                btnUpdate.Click += delegate { HandleUpdateButtonClick(); };
-            }
-            if (btnOverlayUpdate != null)
-            {
-                btnOverlayUpdate.Click += delegate
-                {
-                    if (showingUpdateSuccess) { HideUpdateOverlay(); return; }
-                    HandleUpdateButtonClick();
-                };
-            }
-            if (AppUpdater.ConsumeSuccessNotice())
-            {
-                ShowUpdateSuccessOverlay();
-            }
-            else
-            {
-                RefreshUpdateButton();
-            }
 
             if (btnAddWorkEmail != null) btnAddWorkEmail.Click += delegate { AddWorkEmailFromInput(); };
             if (btnAddActiveWorkEmail != null) btnAddActiveWorkEmail.Click += delegate { AddActiveWorkEmail(); };
@@ -4809,7 +4783,8 @@ namespace QuotaGuard
                     txtOnboardSyncUrl.Text = cfg.syncUrl ?? "";
                     onboardEmails.Clear();
                     onboardEmails.AddRange(DataStore.ParseAccountList(cfg.workEmail));
-                    RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+                    RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+                    RefreshOnboardEmailSuggestions();
                 }
                 onboardingOverlay.Visibility = Visibility.Visible;
             }
@@ -4964,21 +4939,40 @@ namespace QuotaGuard
                 else prev4dSum += val;
             }
 
+            double myMachineScale = DataStore.GetEffectiveThresholdScale(cfg.machineId, cfg.strictMode);
+            long myWarnTok = (long)Math.Round(cfg.warnTokens * myMachineScale);
+            long myStopTok = (long)Math.Round(cfg.stopTokens * myMachineScale);
+            long myWarnBytes = (long)Math.Round(cfg.warnSizeKB * 1024L * myMachineScale);
+            long myStopBytes = (long)Math.Round(cfg.stopSizeKB * 1024L * myMachineScale);
+            int myWarnSteps = Math.Max(1, (int)Math.Round(cfg.warnSteps * myMachineScale));
+
             long myCurrent5hBurn = 0;
             long sharedCurrent5hBurn = 0;
             int sharedAccountPeers = 1;
-            long burstThreshold = cfg.dailyBudgetTokens > 0 ? Math.Max(600000L, cfg.dailyBudgetTokens / 2) : 1200000L;
+            long burstThreshold = cfg.dailyBudgetTokens > 0
+                ? Math.Max((long)Math.Round(600000L * myMachineScale), cfg.dailyBudgetTokens / 2)
+                : (long)Math.Round(1200000L * myMachineScale);
             DateTimeOffset cutoff5hNow = DateTimeOffset.Now.AddHours(-5);
             int critChatsToday = 0;
             int highChatsToday = 0;
+            var todayByEmail = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            long todayEmailTotal = 0;
 
             foreach (var c in activeUserChats)
             {
                 if (c.UpdatedAt >= cutoff5hNow && c.EffectiveTokens > 0) myCurrent5hBurn += c.EffectiveTokens;
                 if (c.UpdatedAt.ToLocalTime().Date == todayDate)
                 {
-                    if (c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L) critChatsToday++;
-                    else if (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps) highChatsToday++;
+                    if (c.LastTokens >= myStopTok || c.LastSeenSize >= myStopBytes) critChatsToday++;
+                    else if (c.LastTokens >= myWarnTok || c.LastSeenSize >= myWarnBytes || c.Steps >= myWarnSteps) highChatsToday++;
+
+                    string em = (c.AccountEmail ?? "").Trim().ToLowerInvariant();
+                    long eff = c.EffectiveTokens;
+                    if (em.Length > 0 && eff > 0)
+                    {
+                        todayByEmail[em] = (todayByEmail.ContainsKey(em) ? todayByEmail[em] : 0) + eff;
+                        todayEmailTotal += eff;
+                    }
                 }
             }
             sharedCurrent5hBurn = myCurrent5hBurn;
@@ -5004,11 +4998,11 @@ namespace QuotaGuard
                 }
             }
 
-            // Baseline per working day: user budget if configured, else blend of working-day average & healthy reference (1.2M/day)
+            // Baseline per working day: user budget if configured, else 20M (15M outside MSI PC)
             double workAvg = workDayActiveCount > 0 ? (double)workDayActiveSum / workDayActiveCount : 0;
             double baselineDaily = cfg.dailyBudgetTokens > 0
                 ? (double)cfg.dailyBudgetTokens
-                : 20000000.0;
+                : 20000000.0 * myMachineScale;
 
             int active3dDays = 0;
             for (int i = 4; i < 7; i++) if (weekBurns[i] > 0) active3dDays++;
@@ -5041,20 +5035,26 @@ namespace QuotaGuard
             }
             else
             {
-                EvaluateDailyBurn(todayBurn, out statusText, out statusColor, out mascotMode);
+                EvaluateDailyBurn(todayBurn, cfg.machineId, cfg.strictMode, out statusText, out statusColor, out mascotMode);
                 double todayM = todayBurn / 1000000.0;
-                if (todayM > 35.0)
-                    statusNote = "مصرف امروز از ۳۵ میلیون عبور کرده (" + DataStore.FormatTokensCompact(todayBurn) + ") · فشار بسیار بالا";
-                else if (todayM > 30.0)
-                    statusNote = "مصرف امروز بالای ۳۰ میلیون (" + DataStore.FormatTokensCompact(todayBurn) + ") · سنگین";
-                else if (todayM > 22.0)
-                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · در محدوده پرمصرف (۲۲ تا ۳۰ میلیون)";
-                else if (todayM > 20.0)
-                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · نزدیک به زرد (۲۲ میلیون)";
-                else if (todayM > 18.0)
-                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · مطلوب (۱۸ تا ۲۰ میلیون)";
+                double t18 = 18.0 * myMachineScale;
+                double t20 = 20.0 * myMachineScale;
+                double t22 = 22.0 * myMachineScale;
+                double t30 = 30.0 * myMachineScale;
+                double t35 = 35.0 * myMachineScale;
+                Func<double, string> fmtM = delegate(double v) { return DataStore.ToPersianDigits(v.ToString("0.##", CultureInfo.InvariantCulture)); };
+                if (todayM > t35)
+                    statusNote = "مصرف امروز از " + fmtM(t35) + " میلیون عبور کرده (" + DataStore.FormatTokensCompact(todayBurn) + ") · فشار بسیار بالا";
+                else if (todayM > t30)
+                    statusNote = "مصرف امروز بالای " + fmtM(t30) + " میلیون (" + DataStore.FormatTokensCompact(todayBurn) + ") · سنگین";
+                else if (todayM > t22)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · در محدوده پرمصرف (" + fmtM(t22) + " تا " + fmtM(t30) + " میلیون)";
+                else if (todayM > t20)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · نزدیک به زرد (" + fmtM(t22) + " میلیون)";
+                else if (todayM > t18)
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · مطلوب (" + fmtM(t18) + " تا " + fmtM(t20) + " میلیون)";
                 else
-                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · کاملاً مطلوب (زیر ۱۸ میلیون)";
+                    statusNote = "مصرف امروز: " + DataStore.FormatTokensCompact(todayBurn) + " · کاملاً مطلوب (زیر " + fmtM(t18) + " میلیون)";
             }
 
             if (sharedAccountPeers > 1 && sharedCurrent5hBurn > 0)
@@ -5068,6 +5068,28 @@ namespace QuotaGuard
             if (livePulseDot != null) livePulseDot.Fill = new SolidColorBrush(statusColor);
             kpiPressureChats.Text = statusNote;
             kpiPressureChats.Foreground = new SolidColorBrush(detectedTheme.TextMuted);
+
+            if (todayEmailBreakdownText != null)
+            {
+                if (todayByEmail.Count >= 2 && todayEmailTotal > 0)
+                {
+                    var emailRows = new List<KeyValuePair<string, long>>(todayByEmail);
+                    emailRows.Sort((a, b) => b.Value.CompareTo(a.Value));
+                    var parts = new List<string>();
+                    foreach (var kv in emailRows)
+                    {
+                        int pct = (int)Math.Round(kv.Value * 100.0 / todayEmailTotal);
+                        parts.Add(DataStore.FormatNumber(pct) + "٪ از " + kv.Key);
+                    }
+                    todayEmailBreakdownText.Text = "سهم مصرف امروز: " + string.Join(" · ", parts.ToArray());
+                    todayEmailBreakdownText.Foreground = new SolidColorBrush(detectedTheme.TextMuted);
+                    todayEmailBreakdownText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    todayEmailBreakdownText.Visibility = Visibility.Collapsed;
+                }
+            }
 
             if (dailyTrendText != null)
             {
@@ -5132,7 +5154,7 @@ namespace QuotaGuard
             }
 
             RenderLiveChatsToday(activeUserChats, cfg, detectedTheme);
-            RenderWeeklyChart(weekDays, weekBurns, weekIsWork, baselineDaily, detectedTheme);
+            RenderWeeklyChart(weekDays, weekBurns, weekIsWork, baselineDaily, cfg.machineId, cfg.strictMode, detectedTheme);
 
             RenderOverviewInsights(activeUserChats, cfg);
             RenderConversations(activeUserChats, cfg);
@@ -5237,7 +5259,7 @@ namespace QuotaGuard
                 adminKpiHeavy.Text = DataStore.FormatPercent(teamHeavyPct);
                 adminKpiAlerts.Text = DataStore.FormatNumber(teamAlerts);
 
-                RenderAccountChips(adminFilterChipsPanel, DataStore.ParseAccountList(cfg.adminAccountsFilter), RemoveAdminFilterEmail, detectedTheme);
+                RenderAccountChips(adminFilterChipsPanel, DataStore.ParseAccountList(cfg.adminAccountsFilter), RemoveAdminFilterEmail, detectedTheme, true);
                 RenderAdminAccountQuotas(adminChats, cfg, detectedTheme);
                 RenderExpandableAdminUsers(users, adminChats, cfg);
             }
@@ -5308,12 +5330,12 @@ namespace QuotaGuard
                 return;
             }
 
-            double strictScale = cfg.strictMode ? 0.75 : 1.0;
+            double strictScale = DataStore.GetEffectiveThresholdScale(cfg.machineId, cfg.strictMode);
             long effWarnTok = (long)Math.Round(cfg.warnTokens * strictScale);
             long effStopTok = (long)Math.Round(cfg.stopTokens * strictScale);
             long effWarnBytes = (long)Math.Round(cfg.warnSizeKB * 1024L * strictScale);
             long effStopBytes = (long)Math.Round(cfg.stopSizeKB * 1024L * strictScale);
-            int effWarnSteps = (int)Math.Round(cfg.warnSteps * strictScale);
+            int effWarnSteps = Math.Max(1, (int)Math.Round(cfg.warnSteps * strictScale));
 
             int showMax = Math.Min(3, live.Count);
             double availWidth = liveChatsList.ActualWidth > 120 ? liveChatsList.ActualWidth : 700.0;
@@ -5414,46 +5436,53 @@ namespace QuotaGuard
                 (byte)Math.Round(a.B + (b.B - a.B) * t));
         }
 
-        static void EvaluateDailyBurn(long tokens, out string label, out Color color, out string mascotMode)
+        static void EvaluateDailyBurn(long tokens, string machineId, bool strictMode, out string label, out Color color, out string mascotMode)
         {
+            double s = DataStore.GetEffectiveThresholdScale(machineId, strictMode);
             double m = tokens / 1000000.0;
+            double t18 = 18.0 * s;
+            double t20 = 20.0 * s;
+            double t22 = 22.0 * s;
+            double t28 = 28.0 * s;
+            double t30 = 30.0 * s;
+            double t35 = 35.0 * s;
             var green = Color.FromRgb(16, 185, 129);    // #10B981
-            var yellow = Color.FromRgb(234, 179, 8);    // #EAB308
-            var orange = Color.FromRgb(249, 115, 22);   // #F97316
+            var yellow = Color.FromRgb(250, 204, 21);   // #FACC15 (pure yellow)
+            var orange = Color.FromRgb(234, 88, 12);    // #EA580C (deep vivid orange)
             var red = Color.FromRgb(239, 68, 68);       // #EF4444
             var crimson = Color.FromRgb(136, 19, 55);   // #881337 (زرشکی)
 
-            if (m <= 18.0)
+            if (m <= t18)
             {
                 color = green;
                 label = "مطلوب";
                 mascotMode = "done";
             }
-            else if (m <= 20.0)
+            else if (m <= t20)
             {
-                color = LerpColor(green, yellow, (m - 18.0) / 4.0);
+                color = LerpColor(green, yellow, (m - t18) / (4.0 * s));
                 label = "مطلوب";
                 mascotMode = "done";
             }
-            else if (m <= 22.0)
+            else if (m <= t22)
             {
-                color = LerpColor(green, yellow, (m - 18.0) / 4.0);
+                color = LerpColor(green, yellow, (m - t18) / (4.0 * s));
                 label = "رو به افزایش";
                 mascotMode = "amber";
             }
-            else if (m <= 28.0)
+            else if (m <= t28)
             {
-                color = LerpColor(yellow, orange, (m - 22.0) / 6.0);
+                color = LerpColor(yellow, orange, (m - t22) / (6.0 * s));
                 label = "پرمصرف";
                 mascotMode = "amber";
             }
-            else if (m <= 30.0)
+            else if (m <= t30)
             {
-                color = LerpColor(orange, red, (m - 28.0) / 2.0);
+                color = LerpColor(orange, red, (m - t28) / (2.0 * s));
                 label = "نزدیک به سنگین";
                 mascotMode = "amber";
             }
-            else if (m <= 35.0)
+            else if (m <= t35)
             {
                 color = red;
                 label = "سنگین";
@@ -5461,13 +5490,13 @@ namespace QuotaGuard
             }
             else
             {
-                color = LerpColor(red, crimson, Math.Min(1.0, (m - 35.0) / 15.0));
+                color = LerpColor(red, crimson, Math.Min(1.0, (m - t35) / (15.0 * s)));
                 label = "بسیار سنگین";
                 mascotMode = "clay";
             }
         }
 
-        void RenderWeeklyChart(DateTime[] days, long[] burns, bool[] isWork, double baselineDaily, ThemePalette pal)
+        void RenderWeeklyChart(DateTime[] days, long[] burns, bool[] isWork, double baselineDaily, string machineId, bool strictMode, ThemePalette pal)
         {
             if (weeklyChartGrid == null) return;
             weeklyChartGrid.Children.Clear();
@@ -5512,7 +5541,7 @@ namespace QuotaGuard
                 else
                 {
                     string dummyMascot;
-                    EvaluateDailyBurn(burn, out dayStatus, out barColor, out dummyMascot);
+                    EvaluateDailyBurn(burn, machineId, strictMode, out dayStatus, out barColor, out dummyMascot);
                 }
 
                 var colGrid = new Grid
@@ -5962,7 +5991,7 @@ namespace QuotaGuard
             }
             else
             {
-                bodyMsg = "فعلاً اعلانی نیست. همه گفتگوهای امروز در وضعیت مناسب هستند.";
+                bodyMsg = "فعلا اعلانی نیست \u200E:)\u200E گفتگوهای اخیر در وضعیت مناسبی قرار دارند.";
                 subMeta = "امروز · بدون هشدار فعال";
             }
 
@@ -6299,8 +6328,9 @@ namespace QuotaGuard
                     rCount++;
                     rTok += c.LastTokens;
                     if (c.IsHeavy) rHeavy += c.LastTokens;
-                    bool isCrit = c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L;
-                    bool isHigh = !isCrit && (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps);
+                    double cScale = DataStore.GetThresholdScale(c.MachineId);
+                    bool isCrit = c.LastTokens >= (long)Math.Round(cfg.stopTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
+                    bool isHigh = !isCrit && (c.LastTokens >= (long)Math.Round(cfg.warnTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.warnSizeKB * 1024L * cScale) || c.Steps >= Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale)));
                     if (isCrit) rCrit++;
                     else if (isHigh) rHigh++;
                 }
@@ -6328,8 +6358,9 @@ namespace QuotaGuard
                 var shownChats = new List<ConversationInfo>();
                 foreach (var c in userChats)
                 {
-                    bool isCrit = c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L;
-                    bool isHigh = !isCrit && (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps);
+                    double cScale = DataStore.GetThresholdScale(c.MachineId);
+                    bool isCrit = c.LastTokens >= (long)Math.Round(cfg.stopTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
+                    bool isHigh = !isCrit && (c.LastTokens >= (long)Math.Round(cfg.warnTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.warnSizeKB * 1024L * cScale) || c.Steps >= Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale)));
                     if (selectedAdminStatusFilter == "همه وضعیت‌ها" || isCrit || isHigh)
                         shownChats.Add(c);
                 }
@@ -6443,6 +6474,8 @@ namespace QuotaGuard
                 }
                 if (!string.IsNullOrWhiteSpace(userEmail))
                 {
+                    string capturedEmail = userEmail;
+                    string capturedTargetKey = uKey;
                     left.Children.Add(new TextBlock
                     {
                         Text = "·",
@@ -6460,6 +6493,33 @@ namespace QuotaGuard
                         VerticalAlignment = VerticalAlignment.Center,
                         FlowDirection = FlowDirection.LeftToRight
                     });
+                    var delEmailBtn = new Button
+                    {
+                        Content = "×",
+                        Cursor = Cursors.Hand,
+                        Background = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28)),
+                        FontSize = 12,
+                        FontWeight = FontWeights.Bold,
+                        Padding = new Thickness(4, 0, 2, 0),
+                        Margin = new Thickness(2, -1, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = "حذف این ایمیل از کاربر (فقط ادمین)"
+                    };
+                    delEmailBtn.Click += delegate(object s, RoutedEventArgs ev)
+                    {
+                        ev.Handled = true;
+                        CloudSync.AdminActionAsync("admin_remove_email", capturedTargetKey, capturedEmail, delegate(bool ok, string err)
+                        {
+                            Dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                footerStatus.Text = ok ? ("ایمیل " + capturedEmail + " حذف شد.") : ("خطا در حذف ایمیل: " + err);
+                                RefreshData();
+                            }));
+                        });
+                    };
+                    left.Children.Add(delEmailBtn);
                 }
                 Grid.SetColumn(left, 0);
                 top.Children.Add(left);
@@ -6654,8 +6714,9 @@ namespace QuotaGuard
 
             foreach (var c in chats)
             {
-                bool cCrit = c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L;
-                bool cHigh = !cCrit && (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps);
+                double cScale = DataStore.GetEffectiveThresholdScale(c.MachineId, cfg.strictMode);
+                bool cCrit = c.LastTokens >= (long)Math.Round(cfg.stopTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
+                bool cHigh = !cCrit && (c.LastTokens >= (long)Math.Round(cfg.warnTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.warnSizeKB * 1024L * cScale) || c.Steps >= Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale)));
                 bool matchStatus = selectedStatusFilter == "همه وضعیت‌ها" || cCrit || cHigh;
                 if (!matchStatus) continue;
 
@@ -6972,9 +7033,15 @@ namespace QuotaGuard
 
         Border BuildWeekChatRow(ConversationInfo c, GuardConfig cfg, bool isLast)
         {
-            bool isCrit = c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L;
-            bool isHigh = !isCrit && (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps);
-            bool isMid = !isCrit && !isHigh && (c.LastTokens >= (long)(cfg.warnTokens * 0.65) || c.LastSeenSize >= (long)(cfg.warnSizeKB * 1024L * 0.65) || c.Steps >= (int)(cfg.warnSteps * 0.65));
+            double cScale = DataStore.GetEffectiveThresholdScale(c.MachineId, cfg.strictMode);
+            long wTok = (long)Math.Round(cfg.warnTokens * cScale);
+            long sTok = (long)Math.Round(cfg.stopTokens * cScale);
+            long wBytes = (long)Math.Round(cfg.warnSizeKB * 1024L * cScale);
+            long sBytes = (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
+            int wSteps = Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale));
+            bool isCrit = c.LastTokens >= sTok || c.LastSeenSize >= sBytes;
+            bool isHigh = !isCrit && (c.LastTokens >= wTok || c.LastSeenSize >= wBytes || c.Steps >= wSteps);
+            bool isMid = !isCrit && !isHigh && (c.LastTokens >= (long)(wTok * 0.65) || c.LastSeenSize >= (long)(wBytes * 0.65) || c.Steps >= (int)(wSteps * 0.65));
             Color dotClr = isCrit ? Color.FromRgb(220, 38, 38) : isHigh ? Color.FromRgb(217, 119, 6) : isMid ? Color.FromRgb(99, 102, 241) : Color.FromRgb(16, 185, 129);
 
             var row = new Border
@@ -7101,9 +7168,15 @@ namespace QuotaGuard
 
         Border BuildConversationCard(ConversationInfo c, GuardConfig cfg)
         {
-            bool isCrit = c.LastTokens >= cfg.stopTokens || c.LastSeenSize >= cfg.stopSizeKB * 1024L;
-            bool isHigh = !isCrit && (c.LastTokens >= cfg.warnTokens || c.LastSeenSize >= cfg.warnSizeKB * 1024L || c.Steps >= cfg.warnSteps);
-            bool isMid = !isCrit && !isHigh && (c.LastTokens >= (long)(cfg.warnTokens * 0.65) || c.LastSeenSize >= (long)(cfg.warnSizeKB * 1024L * 0.65) || c.Steps >= (int)(cfg.warnSteps * 0.65));
+            double cScale = DataStore.GetEffectiveThresholdScale(c.MachineId, cfg.strictMode);
+            long wTok = (long)Math.Round(cfg.warnTokens * cScale);
+            long sTok = (long)Math.Round(cfg.stopTokens * cScale);
+            long wBytes = (long)Math.Round(cfg.warnSizeKB * 1024L * cScale);
+            long sBytes = (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
+            int wSteps = Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale));
+            bool isCrit = c.LastTokens >= sTok || c.LastSeenSize >= sBytes;
+            bool isHigh = !isCrit && (c.LastTokens >= wTok || c.LastSeenSize >= wBytes || c.Steps >= wSteps);
+            bool isMid = !isCrit && !isHigh && (c.LastTokens >= (long)(wTok * 0.65) || c.LastSeenSize >= (long)(wBytes * 0.65) || c.Steps >= (int)(wSteps * 0.65));
 
             string statusLabel = isCrit ? "بحرانی" : isHigh ? "مصرف بالا" : isMid ? "متوسط" : "عادی";
             Color dotClr = isCrit ? Color.FromRgb(220, 38, 38) : isHigh ? Color.FromRgb(217, 119, 6) : isMid ? Color.FromRgb(99, 102, 241) : Color.FromRgb(16, 185, 129);
@@ -7384,7 +7457,9 @@ namespace QuotaGuard
             txtUserName.Text = cfg.userName ?? "";
             txtMachineId.Text = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
             txtWorkEmail.Text = "";
-            RenderAccountChips(workEmailChipsPanel, DataStore.ParseAccountList(cfg.workEmail), RemoveWorkEmail, ThemeEngine.Detect());
+            var workList = DataStore.ParseAccountList(cfg.workEmail);
+            RenderAccountChips(workEmailChipsPanel, workList, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RenderEmailSuggestions(workEmailSuggestPanel, workList, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
             txtSyncUrl.Text = cfg.syncUrl ?? "";
             chkStrictMode.IsChecked = cfg.strictMode;
             chkShowPopups.IsChecked = cfg.showPopups;
@@ -7514,7 +7589,8 @@ namespace QuotaGuard
             }
             cfg.workEmail = DataStore.JoinAccountList(existingWork);
             txtWorkEmail.Text = "";
-            RenderAccountChips(workEmailChipsPanel, existingWork, RemoveWorkEmail, ThemeEngine.Detect());
+            RenderAccountChips(workEmailChipsPanel, existingWork, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RenderEmailSuggestions(workEmailSuggestPanel, existingWork, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
             cfg.syncUrl = (txtSyncUrl.Text ?? "").Trim();
             cfg.strictMode = chkStrictMode.IsChecked == true;
             cfg.showPopups = chkShowPopups.IsChecked == true;
@@ -7615,7 +7691,9 @@ namespace QuotaGuard
                 if (!onboardEmails.Contains(item)) onboardEmails.Add(item);
             }
             txtOnboardWorkEmail.Text = "";
-            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+            var cfg = DataStore.LoadConfig();
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RefreshOnboardEmailSuggestions();
         }
 
         void AddActiveOnboardEmail()
@@ -7628,13 +7706,47 @@ namespace QuotaGuard
             }
             if (onboardError != null) onboardError.Text = "";
             if (!onboardEmails.Contains(active)) onboardEmails.Add(active);
-            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+            var cfg = DataStore.LoadConfig();
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RefreshOnboardEmailSuggestions();
+        }
+
+        void RefreshOnboardEmailSuggestions()
+        {
+            var cfg = DataStore.LoadConfig();
+            RenderEmailSuggestions(onboardEmailSuggestPanel, onboardEmails, cfg, delegate(string sug)
+            {
+                if (!onboardEmails.Contains(sug)) onboardEmails.Add(sug);
+                RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+                RefreshOnboardEmailSuggestions();
+            }, ThemeEngine.Detect());
         }
 
         void RemoveOnboardEmail(string email)
         {
+            var cfg = DataStore.LoadConfig();
+            if (!cfg.adminUnlocked) return;
             onboardEmails.RemoveAll(delegate(string x) { return string.Equals(x, email, StringComparison.OrdinalIgnoreCase); });
-            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect());
+            RenderAccountChips(onboardEmailChipsPanel, onboardEmails, RemoveOnboardEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RefreshOnboardEmailSuggestions();
+        }
+
+        void AddSuggestedWorkEmail(string email)
+        {
+            string clean = (email ?? "").Trim().ToLowerInvariant();
+            if (clean.Length == 0) return;
+            var cfg = DataStore.LoadConfig();
+            var list = DataStore.ParseAccountList(cfg.workEmail);
+            if (!list.Contains(clean))
+            {
+                list.Add(clean);
+                cfg.workEmail = DataStore.JoinAccountList(list);
+                DataStore.SaveConfig(cfg);
+                CloudSync.NotifyEmailAddedAsync(clean);
+            }
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RenderEmailSuggestions(workEmailSuggestPanel, list, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
+            RefreshData();
         }
 
         void AddWorkEmailFromInput()
@@ -7644,18 +7756,20 @@ namespace QuotaGuard
             if (toAdd.Count == 0) return;
             var cfg = DataStore.LoadConfig();
             var list = DataStore.ParseAccountList(cfg.workEmail);
-            bool changed = false;
+            var newlyAdded = new List<string>();
             foreach (var item in toAdd)
             {
-                if (!list.Contains(item)) { list.Add(item); changed = true; }
+                if (!list.Contains(item)) { list.Add(item); newlyAdded.Add(item); }
             }
             txtWorkEmail.Text = "";
-            if (changed)
+            if (newlyAdded.Count > 0)
             {
                 cfg.workEmail = DataStore.JoinAccountList(list);
                 DataStore.SaveConfig(cfg);
+                foreach (var em in newlyAdded) CloudSync.NotifyEmailAddedAsync(em);
             }
-            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RenderEmailSuggestions(workEmailSuggestPanel, list, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
             RefreshData();
         }
 
@@ -7667,26 +7781,19 @@ namespace QuotaGuard
                 if (syncStatusMsg != null) syncStatusMsg.Text = "اکانت فعلی شناسایی نشد.";
                 return;
             }
-            var cfg = DataStore.LoadConfig();
-            var list = DataStore.ParseAccountList(cfg.workEmail);
-            if (!list.Contains(active))
-            {
-                list.Add(active);
-                cfg.workEmail = DataStore.JoinAccountList(list);
-                DataStore.SaveConfig(cfg);
-            }
-            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
-            RefreshData();
+            AddSuggestedWorkEmail(active);
         }
 
         void RemoveWorkEmail(string email)
         {
             var cfg = DataStore.LoadConfig();
+            if (!cfg.adminUnlocked) return;
             var list = DataStore.ParseAccountList(cfg.workEmail);
             list.RemoveAll(delegate(string x) { return string.Equals(x, email, StringComparison.OrdinalIgnoreCase); });
             cfg.workEmail = DataStore.JoinAccountList(list);
             DataStore.SaveConfig(cfg);
-            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect());
+            RenderAccountChips(workEmailChipsPanel, list, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
+            RenderEmailSuggestions(workEmailSuggestPanel, list, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
             RefreshData();
         }
 
@@ -7721,7 +7828,61 @@ namespace QuotaGuard
             RefreshData();
         }
 
-        void RenderAccountChips(WrapPanel panel, List<string> items, Action<string> onRemove, ThemePalette pal)
+        void RenderEmailSuggestions(WrapPanel panel, List<string> existing, GuardConfig cfg, Action<string> onAdd, ThemePalette pal)
+        {
+            if (panel == null) return;
+            panel.Children.Clear();
+            var suggestions = DataStore.GetSuggestedEmails(cfg);
+            var available = new List<string>();
+            foreach (var s in suggestions)
+            {
+                bool already = false;
+                if (existing != null)
+                {
+                    foreach (var ex in existing)
+                        if (string.Equals(ex, s, StringComparison.OrdinalIgnoreCase)) { already = true; break; }
+                }
+                if (!already) available.Add(s);
+            }
+            if (available.Count == 0) return;
+
+            var mutedFg = new SolidColorBrush(pal != null ? pal.TextMuted : Color.FromRgb(100, 97, 122));
+            panel.Children.Add(new TextBlock
+            {
+                Text = "پیشنهاد از چت‌ها:",
+                FontSize = 10.5,
+                Foreground = mutedFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 4)
+            });
+
+            var chipBg = new SolidColorBrush(pal != null && pal.IsDark ? Color.FromRgb(38, 35, 58) : Color.FromRgb(248, 249, 252));
+            var chipBd = new SolidColorBrush(pal != null && pal.IsDark ? Color.FromRgb(64, 59, 92) : Color.FromRgb(216, 220, 240));
+            var chipFg = new SolidColorBrush(pal != null ? pal.Accent : Color.FromRgb(66, 30, 117));
+
+            foreach (var s in available)
+            {
+                string captured = s;
+                var btn = new Button
+                {
+                    Content = "+ " + captured,
+                    Cursor = Cursors.Hand,
+                    Background = chipBg,
+                    BorderBrush = chipBd,
+                    BorderThickness = new Thickness(1),
+                    Foreground = chipFg,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    Padding = new Thickness(8, 2, 8, 2),
+                    Margin = new Thickness(0, 0, 5, 4)
+                };
+                btn.Click += delegate { if (onAdd != null) onAdd(captured); };
+                panel.Children.Add(btn);
+            }
+        }
+
+        void RenderAccountChips(WrapPanel panel, List<string> items, Action<string> onRemove, ThemePalette pal, bool allowRemove)
         {
             if (panel == null) return;
             panel.Children.Clear();
@@ -7744,22 +7905,25 @@ namespace QuotaGuard
                     FlowDirection = FlowDirection.LeftToRight,
                     VerticalAlignment = VerticalAlignment.Center
                 });
-                var removeBtn = new Button
+                if (allowRemove)
                 {
-                    Content = "×",
-                    Cursor = Cursors.Hand,
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28)),
-                    FontSize = 13,
-                    FontWeight = FontWeights.Bold,
-                    Padding = new Thickness(6, 0, 2, 0),
-                    Margin = new Thickness(2, -1, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    ToolTip = "حذف"
-                };
-                removeBtn.Click += delegate { if (onRemove != null) onRemove(captured); };
-                row.Children.Add(removeBtn);
+                    var removeBtn = new Button
+                    {
+                        Content = "×",
+                        Cursor = Cursors.Hand,
+                        Background = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28)),
+                        FontSize = 13,
+                        FontWeight = FontWeights.Bold,
+                        Padding = new Thickness(6, 0, 2, 0),
+                        Margin = new Thickness(2, -1, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = "حذف"
+                    };
+                    removeBtn.Click += delegate { if (onRemove != null) onRemove(captured); };
+                    row.Children.Add(removeBtn);
+                }
 
                 panel.Children.Add(new Border
                 {
@@ -7767,345 +7931,9 @@ namespace QuotaGuard
                     BorderBrush = bd,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(10, 3, 6, 3),
+                    Padding = new Thickness(10, 3, allowRemove ? 6 : 10, 3),
                     Margin = new Thickness(0, 0, 6, 6),
                     Child = row
-                });
-            }
-        }
-
-        void SetBackdropBlur(bool active)
-        {
-            if (mainShell == null) return;
-            var blur = mainShell.Effect as BlurEffect;
-            if (active)
-            {
-                if (blur == null)
-                {
-                    blur = new BlurEffect { Radius = 0, KernelType = KernelType.Gaussian };
-                    mainShell.Effect = blur;
-                }
-                blur.BeginAnimation(BlurEffect.RadiusProperty,
-                    new DoubleAnimation(blur.Radius, 14, TimeSpan.FromMilliseconds(260))
-                    { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-                mainShell.IsEnabled = false;
-            }
-            else
-            {
-                mainShell.IsEnabled = true;
-                if (blur != null)
-                {
-                    var anim = new DoubleAnimation(blur.Radius, 0, TimeSpan.FromMilliseconds(220))
-                    { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
-                    anim.Completed += delegate { if (mainShell.IsEnabled) mainShell.Effect = null; };
-                    blur.BeginAnimation(BlurEffect.RadiusProperty, anim);
-                }
-            }
-        }
-
-        void EnsureUpdateOverlayVisible()
-        {
-            if (updateOverlay == null) return;
-            if (updateOverlayShown) return;
-            updateOverlayShown = true;
-            SetBackdropBlur(true);
-            updateOverlay.Visibility = Visibility.Visible;
-            updateOverlay.BeginAnimation(UIElement.OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-            if (updateCardScale != null)
-            {
-                var sx = new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(280))
-                { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } };
-                var sy = new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(280))
-                { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 } };
-                updateCardScale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
-                updateCardScale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
-            }
-        }
-
-        void HideUpdateOverlay()
-        {
-            if (updateSuccessTimer != null) { updateSuccessTimer.Stop(); updateSuccessTimer = null; }
-            showingUpdateSuccess = false;
-            SetUpdateSpinner(false);
-            SetUpdatePulse(false);
-            if (updateOverlay == null || !updateOverlayShown) return;
-            updateOverlayShown = false;
-            SetBackdropBlur(false);
-            var fade = new DoubleAnimation(updateOverlay.Opacity, 0, TimeSpan.FromMilliseconds(200));
-            fade.Completed += delegate { if (!updateOverlayShown) updateOverlay.Visibility = Visibility.Collapsed; };
-            updateOverlay.BeginAnimation(UIElement.OpacityProperty, fade);
-            if (updateCardScale != null)
-            {
-                updateCardScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.0, 0.94, TimeSpan.FromMilliseconds(180)));
-                updateCardScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.0, 0.94, TimeSpan.FromMilliseconds(180)));
-            }
-        }
-
-        void SetUpdateSpinner(bool active)
-        {
-            if (updateSpinnerRing == null || updateSpinnerRotate == null) return;
-            if (active == updateSpinnerActive) return;
-            updateSpinnerActive = active;
-            if (active)
-            {
-                updateSpinnerRing.Visibility = Visibility.Visible;
-                var rot = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.1))
-                { RepeatBehavior = RepeatBehavior.Forever };
-                updateSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, rot);
-            }
-            else
-            {
-                updateSpinnerRotate.BeginAnimation(RotateTransform.AngleProperty, null);
-                updateSpinnerRing.Visibility = Visibility.Collapsed;
-            }
-        }
-
-        void SetUpdatePulse(bool active)
-        {
-            if (updateIconPulse == null || updatePulseScale == null) return;
-            if (active == updatePulseActive) return;
-            updatePulseActive = active;
-            if (active)
-            {
-                var s = new DoubleAnimation(0.95, 1.24, TimeSpan.FromMilliseconds(900))
-                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-                var o = new DoubleAnimation(0.22, 0.06, TimeSpan.FromMilliseconds(900))
-                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-                updatePulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, s);
-                updatePulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, s);
-                updateIconPulse.BeginAnimation(UIElement.OpacityProperty, o);
-            }
-            else
-            {
-                updatePulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-                updatePulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                updateIconPulse.BeginAnimation(UIElement.OpacityProperty, null);
-                updatePulseScale.ScaleX = 1;
-                updatePulseScale.ScaleY = 1;
-                updateIconPulse.Opacity = 0.14;
-            }
-        }
-
-        void ShowUpdateSuccessOverlay()
-        {
-            showingUpdateSuccess = true;
-            if (btnUpdate != null) btnUpdate.Visibility = Visibility.Collapsed;
-            if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
-            if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(Color.FromRgb(16, 185, 129));
-            if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Collapsed;
-            if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Visible;
-            if (updateVersionPill != null)
-            {
-                updateVersionPill.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
-                updateVersionPill.BorderBrush = new SolidColorBrush(Color.FromRgb(167, 243, 208));
-            }
-            if (updateOverlayVersion != null)
-            {
-                updateOverlayVersion.Text = "v" + AppUpdater.CurrentVersion;
-                updateOverlayVersion.Foreground = new SolidColorBrush(Color.FromRgb(5, 150, 105));
-            }
-            if (updateOverlayTitle != null) updateOverlayTitle.Text = "آپدیت با موفقیت انجام شد!";
-            if (updateOverlayDesc != null) updateOverlayDesc.Text = "مکث به نسخه " + AppUpdater.CurrentVersion + " به‌روزرسانی شد و آماده استفاده است.";
-            if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
-            if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
-            if (btnOverlayUpdate != null)
-            {
-                btnOverlayUpdate.IsEnabled = true;
-                btnOverlayUpdate.Content = "عالی، ادامه بده";
-                btnOverlayUpdate.Background = new SolidColorBrush(Color.FromRgb(5, 150, 105));
-            }
-            SetUpdateSpinner(false);
-            SetUpdatePulse(true);
-            EnsureUpdateOverlayVisible();
-
-            if (updateSuccessTimer != null) updateSuccessTimer.Stop();
-            updateSuccessTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            updateSuccessTimer.Tick += delegate { HideUpdateOverlay(); };
-            updateSuccessTimer.Start();
-        }
-
-        public void RefreshUpdateButton()
-        {
-            if (showingUpdateSuccess) return;
-            var st = AppUpdater.State;
-            var purple = Color.FromRgb(66, 30, 117);
-            var violet = Color.FromRgb(96, 65, 147);
-            var emerald = Color.FromRgb(5, 150, 105);
-            var crimson = Color.FromRgb(185, 28, 28);
-
-            if (btnUpdate != null && updateBtnText != null && updateDot != null)
-            {
-                switch (st)
-                {
-                    case UpdateState.Available:
-                        btnUpdate.Visibility = Visibility.Visible;
-                        btnUpdate.IsEnabled = true;
-                        btnUpdate.Background = new SolidColorBrush(purple);
-                        btnUpdate.BorderBrush = new SolidColorBrush(purple);
-                        updateDot.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-                        updateBtnText.Text = "آپدیت موجود است (v" + AppUpdater.LatestVersion + ")";
-                        btnUpdate.ToolTip = "کلیک کنید تا نسخه جدید دانلود شود";
-                        break;
-                    case UpdateState.Downloading:
-                        btnUpdate.Visibility = Visibility.Visible;
-                        btnUpdate.IsEnabled = false;
-                        btnUpdate.Background = new SolidColorBrush(violet);
-                        btnUpdate.BorderBrush = new SolidColorBrush(violet);
-                        updateDot.Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36));
-                        updateBtnText.Text = "در حال دانلود (" + DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪)...";
-                        break;
-                    case UpdateState.ReadyToInstall:
-                        btnUpdate.Visibility = Visibility.Visible;
-                        btnUpdate.IsEnabled = true;
-                        btnUpdate.Background = new SolidColorBrush(emerald);
-                        btnUpdate.BorderBrush = new SolidColorBrush(emerald);
-                        updateDot.Fill = Brushes.White;
-                        updateBtnText.Text = "راه‌اندازی مجدد برای نصب";
-                        break;
-                    case UpdateState.Error:
-                        btnUpdate.Visibility = Visibility.Visible;
-                        btnUpdate.IsEnabled = true;
-                        btnUpdate.Background = new SolidColorBrush(crimson);
-                        btnUpdate.BorderBrush = new SolidColorBrush(crimson);
-                        updateDot.Fill = Brushes.White;
-                        updateBtnText.Text = "خطا در آپدیت — تلاش مجدد";
-                        break;
-                    default:
-                        btnUpdate.Visibility = Visibility.Collapsed;
-                        break;
-                }
-            }
-
-            if (updateOverlay == null) return;
-            switch (st)
-            {
-                case UpdateState.Available:
-                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(purple);
-                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(purple);
-                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
-                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
-                    if (updateVersionPill != null)
-                    {
-                        updateVersionPill.Background = new SolidColorBrush(Color.FromRgb(244, 243, 253));
-                        updateVersionPill.BorderBrush = new SolidColorBrush(Color.FromRgb(223, 220, 249));
-                    }
-                    if (updateOverlayVersion != null)
-                    {
-                        updateOverlayVersion.Text = "v" + AppUpdater.LatestVersion;
-                        updateOverlayVersion.Foreground = new SolidColorBrush(purple);
-                    }
-                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "نسخه جدید مکث منتشر شد";
-                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "برای ادامه استفاده با آخرین بهبودها و امکانات، لطفاً آپدیت را دریافت و نصب کنید.";
-                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
-                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
-                    if (btnOverlayUpdate != null)
-                    {
-                        btnOverlayUpdate.IsEnabled = true;
-                        btnOverlayUpdate.Content = "دریافت آپدیت";
-                        btnOverlayUpdate.Background = new SolidColorBrush(purple);
-                    }
-                    SetUpdateSpinner(false);
-                    SetUpdatePulse(true);
-                    EnsureUpdateOverlayVisible();
-                    break;
-
-                case UpdateState.Downloading:
-                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(violet);
-                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(violet);
-                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
-                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
-                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "در حال دریافت آپدیت...";
-                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "لطفاً چند لحظه صبر کنید تا بسته نسخه " + AppUpdater.LatestVersion + " دانلود شود.";
-                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Visible;
-                    if (updateProgressPct != null) updateProgressPct.Text = DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪";
-                    if (updateProgressBar != null)
-                    {
-                        updateProgressBar.BeginAnimation(ProgressBar.ValueProperty,
-                            new DoubleAnimation(updateProgressBar.Value, AppUpdater.ProgressPercent, TimeSpan.FromMilliseconds(180)));
-                    }
-                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
-                    if (btnOverlayUpdate != null)
-                    {
-                        btnOverlayUpdate.IsEnabled = false;
-                        btnOverlayUpdate.Content = "در حال دریافت (" + DataStore.FormatNumber(AppUpdater.ProgressPercent) + "٪)...";
-                        btnOverlayUpdate.Background = new SolidColorBrush(violet);
-                    }
-                    SetUpdatePulse(false);
-                    SetUpdateSpinner(true);
-                    EnsureUpdateOverlayVisible();
-                    break;
-
-                case UpdateState.ReadyToInstall:
-                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(emerald);
-                    if (updateIconPulse != null) updateIconPulse.Fill = new SolidColorBrush(Color.FromRgb(16, 185, 129));
-                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Collapsed;
-                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Visible;
-                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "بسته آپدیت آماده نصب است";
-                    if (updateOverlayDesc != null) updateOverlayDesc.Text = "نسخه " + AppUpdater.LatestVersion + " دانلود شد. با کلیک روی دکمه زیر برنامه بسته، نصب و دوباره باز می‌شود.";
-                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Visible;
-                    if (updateProgressPct != null) updateProgressPct.Text = "۱۰۰٪";
-                    if (updateProgressBar != null)
-                        updateProgressBar.BeginAnimation(ProgressBar.ValueProperty, new DoubleAnimation(100, TimeSpan.FromMilliseconds(180)));
-                    if (updateOverlayStatus != null) updateOverlayStatus.Visibility = Visibility.Collapsed;
-                    if (btnOverlayUpdate != null)
-                    {
-                        btnOverlayUpdate.IsEnabled = true;
-                        btnOverlayUpdate.Content = "راه‌اندازی مجدد و نصب خودکار";
-                        btnOverlayUpdate.Background = new SolidColorBrush(emerald);
-                    }
-                    SetUpdateSpinner(false);
-                    SetUpdatePulse(true);
-                    EnsureUpdateOverlayVisible();
-                    break;
-
-                case UpdateState.Error:
-                    if (updateIconBg != null) updateIconBg.Background = new SolidColorBrush(crimson);
-                    if (updateIconDownload != null) updateIconDownload.Visibility = Visibility.Visible;
-                    if (updateIconCheck != null) updateIconCheck.Visibility = Visibility.Collapsed;
-                    if (updateOverlayTitle != null) updateOverlayTitle.Text = "خطا در دریافت آپدیت";
-                    if (updateProgressWrap != null) updateProgressWrap.Visibility = Visibility.Collapsed;
-                    if (updateOverlayStatus != null)
-                    {
-                        updateOverlayStatus.Text = AppUpdater.ErrorMessage ?? "";
-                        updateOverlayStatus.Visibility = string.IsNullOrWhiteSpace(AppUpdater.ErrorMessage) ? Visibility.Collapsed : Visibility.Visible;
-                    }
-                    if (btnOverlayUpdate != null)
-                    {
-                        btnOverlayUpdate.IsEnabled = true;
-                        btnOverlayUpdate.Content = "تلاش مجدد";
-                        btnOverlayUpdate.Background = new SolidColorBrush(crimson);
-                    }
-                    SetUpdateSpinner(false);
-                    SetUpdatePulse(false);
-                    EnsureUpdateOverlayVisible();
-                    break;
-
-                default:
-                    HideUpdateOverlay();
-                    break;
-            }
-        }
-
-        void HandleUpdateButtonClick()
-        {
-            var st = AppUpdater.State;
-            if (st == UpdateState.Available || st == UpdateState.Error)
-            {
-                AppUpdater.DownloadAsync(delegate
-                {
-                    Dispatcher.BeginInvoke(new Action(RefreshUpdateButton));
-                });
-            }
-            else if (st == UpdateState.ReadyToInstall)
-            {
-                AppUpdater.InstallAndRestart(delegate
-                {
-                    Dispatcher.BeginInvoke(new Action(delegate
-                    {
-                        try { Application.Current.Shutdown(); } catch { Environment.Exit(0); }
-                    }));
                 });
             }
         }
@@ -8141,39 +7969,43 @@ namespace QuotaGuard
     {
         public const string CurrentVersion = "2.5.6";
         public const string GitHubRepo = "mohammad-ahw/max";
-        static string SuccessFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "updated-to.flag"); } }
-        static string PendingFlagPath { get { return System.IO.Path.Combine(DataStore.StateDir, "pending-update.flag"); } }
+        static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
-        public static bool HasPendingUpdateFlag()
-        {
-            try { return File.Exists(PendingFlagPath); } catch { return false; }
-        }
-
-        public static void MarkUpdatePending(string version)
-        {
-            try { File.WriteAllText(PendingFlagPath, version ?? "", Encoding.UTF8); } catch { }
-        }
-
-        public static void ClearPendingFlag()
-        {
-            try { if (File.Exists(PendingFlagPath)) File.Delete(PendingFlagPath); } catch { }
-        }
-
-        public static bool HasPendingSuccessNotice()
-        {
-            try { return File.Exists(SuccessFlagPath); } catch { return false; }
-        }
-
-        public static bool ConsumeSuccessNotice()
+        public static void CleanupStaleFiles()
         {
             try
             {
-                if (!File.Exists(SuccessFlagPath)) return false;
-                File.Delete(SuccessFlagPath);
-                ClearPendingFlag();
-                return true;
+                // Clean up leftover temp update directory (downloaded zips, extracted files, updater script).
+                if (Directory.Exists(TempUpdateDir))
+                {
+                    try { Directory.Delete(TempUpdateDir, true); } catch { }
+                }
+
+                // Clean up legacy update flags from earlier versions.
+                foreach (string flag in new[] { "updated-to.flag", "pending-update.flag" })
+                {
+                    string p = System.IO.Path.Combine(DataStore.StateDir, flag);
+                    if (File.Exists(p))
+                    {
+                        try { File.Delete(p); } catch { }
+                    }
+                }
+
+                // Clean up any leftover staged binaries in the install directory.
+                string installDir = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                if (!string.IsNullOrEmpty(installDir))
+                {
+                    foreach (string name in new[] { "QuotaGuard.next.exe", "QuotaGuardHook.next.exe" })
+                    {
+                        string p = System.IO.Path.Combine(installDir, name);
+                        if (File.Exists(p))
+                        {
+                            try { File.Delete(p); } catch { }
+                        }
+                    }
+                }
             }
-            catch { return false; }
+            catch { }
         }
 
         static readonly object Sync = new object();
@@ -8416,8 +8248,13 @@ namespace QuotaGuard
             }
             if (onChanged != null) onChanged();
 
-            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate");
-            try { if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir); } catch { }
+            string tempDir = TempUpdateDir;
+            try
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                Directory.CreateDirectory(tempDir);
+            }
+            catch { }
             string zipPath = System.IO.Path.Combine(tempDir, "update-" + ver + ".zip");
 
             var wc = new WebClient();
@@ -8432,7 +8269,6 @@ namespace QuotaGuard
                 if (pct == lastReported) return;
                 lastReported = pct;
                 lock (Sync) progressPercent = pct;
-                if (onChanged != null) onChanged();
             };
 
             wc.DownloadFileCompleted += delegate(object s, System.ComponentModel.AsyncCompletedEventArgs e)
@@ -8442,9 +8278,10 @@ namespace QuotaGuard
                 {
                     string msg = e.Error != null ? e.Error.Message : "Canceled";
                     Log("Download failed: " + msg);
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                     lock (Sync)
                     {
-                        state = UpdateState.Error;
+                        state = UpdateState.Idle;
                         errorMessage = msg;
                     }
                     if (onChanged != null) onChanged();
@@ -8467,9 +8304,10 @@ namespace QuotaGuard
                 catch (Exception ex)
                 {
                     Log("Verify failed: " + ex.Message);
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                     lock (Sync)
                     {
-                        state = UpdateState.Error;
+                        state = UpdateState.Idle;
                         errorMessage = ex.Message;
                     }
                 }
@@ -8485,16 +8323,17 @@ namespace QuotaGuard
             {
                 wc.Dispose();
                 Log("Start download failed: " + ex.Message);
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                 lock (Sync)
                 {
-                    state = UpdateState.Error;
+                    state = UpdateState.Idle;
                     errorMessage = ex.Message;
                 }
                 if (onChanged != null) onChanged();
             }
         }
 
-        public static void InstallAndRestart(Action onBeforeExit)
+        public static void InstallAndRestart(bool reopenDashboard, Action onBeforeExit)
         {
             string zipPath;
             lock (Sync)
@@ -8505,14 +8344,15 @@ namespace QuotaGuard
 
             try
             {
-                string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate");
+                string tempDir = TempUpdateDir;
                 string scriptPath = System.IO.Path.Combine(tempDir, "apply-update.ps1");
                 string installDir = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
                 int pid = Process.GetCurrentProcess().Id;
 
                 string ps =
-                    "param([string]$ZipPath, [string]$DestDir, [int]$ParentPid)\r\n" +
+                    "param([string]$ZipPath, [string]$DestDir, [int]$ParentPid, [int]$ShowUI)\r\n" +
                     "$ErrorActionPreference = 'SilentlyContinue'\r\n" +
+                    "$tempDir = Split-Path $ZipPath -Parent\r\n" +
                     "$deadline = (Get-Date).AddSeconds(15)\r\n" +
                     "while ((Get-Date) -lt $deadline) {\r\n" +
                     "  if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }\r\n" +
@@ -8520,7 +8360,7 @@ namespace QuotaGuard
                     "}\r\n" +
                     "Stop-Process -Name 'QuotaGuard' -Force -ErrorAction SilentlyContinue\r\n" +
                     "Start-Sleep -Milliseconds 400\r\n" +
-                    "$extractDir = Join-Path (Split-Path $ZipPath -Parent) 'extracted'\r\n" +
+                    "$extractDir = Join-Path $tempDir 'extracted'\r\n" +
                     "if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }\r\n" +
                     "New-Item -ItemType Directory -Path $extractDir -Force | Out-Null\r\n" +
                     "Add-Type -AssemblyName System.IO.Compression.FileSystem\r\n" +
@@ -8565,18 +8405,27 @@ namespace QuotaGuard
                     "    Copy-Item (Join-Path $sFonts '*') $dFonts -Force\r\n" +
                     "  }\r\n" +
                     "}\r\n" +
+                    "foreach ($leftover in @('QuotaGuard.next.exe','QuotaGuardHook.next.exe')) {\r\n" +
+                    "  $lp = Join-Path $DestDir $leftover\r\n" +
+                    "  if (Test-Path $lp) { Remove-Item $lp -Force -ErrorAction SilentlyContinue }\r\n" +
+                    "}\r\n" +
+                    "$exe = Join-Path $DestDir 'QuotaGuard.exe'\r\n" +
+                    "if (Test-Path $exe) {\r\n" +
+                    "  if ($ShowUI -eq 1) { Start-Process -FilePath $exe -ArgumentList '--show' -WorkingDirectory $DestDir }\r\n" +
+                    "  else { Start-Process -FilePath $exe -WorkingDirectory $DestDir -WindowStyle Hidden }\r\n" +
+                    "}\r\n" +
                     "Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
                     "Remove-Item $ZipPath -Force -ErrorAction SilentlyContinue\r\n" +
-                    "$exe = Join-Path $DestDir 'QuotaGuard.exe'\r\n" +
-                    "if (Test-Path $exe) { Start-Process -FilePath $exe -ArgumentList '--show' -WorkingDirectory $DestDir }\r\n";
+                    "Get-ChildItem -Path $tempDir -Filter 'update-*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\r\n" +
+                    "if ($PSCommandPath -and (Test-Path $PSCommandPath)) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }\r\n" +
+                    "if ((Test-Path $tempDir) -and -not (Get-ChildItem -Path $tempDir -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }\r\n";
 
                 File.WriteAllText(scriptPath, ps, new UTF8Encoding(false));
-                try { File.WriteAllText(SuccessFlagPath, latestVersion ?? CurrentVersion, Encoding.UTF8); } catch { }
 
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\" -ZipPath \"" + zipPath + "\" -DestDir \"" + installDir + "\" -ParentPid " + pid,
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + scriptPath + "\" -ZipPath \"" + zipPath + "\" -DestDir \"" + installDir + "\" -ParentPid " + pid + " -ShowUI " + (reopenDashboard ? "1" : "0"),
                     UseShellExecute = true,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
@@ -8589,7 +8438,7 @@ namespace QuotaGuard
                 Log("Install failed: " + ex.Message);
                 lock (Sync)
                 {
-                    state = UpdateState.Error;
+                    state = UpdateState.Idle;
                     errorMessage = ex.Message;
                 }
             }

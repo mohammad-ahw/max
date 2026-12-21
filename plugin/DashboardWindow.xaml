@@ -309,19 +309,6 @@
         </StackPanel>
 
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-          <Button Name="BtnUpdate" Height="36" Padding="14,0" Margin="0,0,10,0" Cursor="Hand"
-                  Background="#421E75" Foreground="White" BorderBrush="#421E75" BorderThickness="1" FontSize="12"
-                  Visibility="Collapsed" ToolTip="بررسی و نصب نسخه جدید از گیت‌هاب">
-            <Button.Resources>
-              <Style TargetType="Border">
-                <Setter Property="CornerRadius" Value="18"/>
-              </Style>
-            </Button.Resources>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Ellipse Name="UpdateDot" Width="7" Height="7" Fill="#34D399" VerticalAlignment="Center" Margin="0,1,7,0"/>
-              <TextBlock Name="UpdateBtnText" Text="آپدیت موجود است" FontSize="12" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center"/>
-            </StackPanel>
-          </Button>
           <Button Name="BtnToggleStrict" Height="36" Padding="14,0" Margin="0,0,10,0" Cursor="Hand"
                   Background="White" Foreground="#2D2842" BorderBrush="#E6E8F2" BorderThickness="1" FontSize="12">
             <Button.Resources>
@@ -414,6 +401,7 @@
                   <TextBlock Name="DailyTrendText" Text="" FontSize="11.5" FontWeight="SemiBold" Foreground="#7A778F" Margin="10,2,0,0" VerticalAlignment="Center"/>
                 </StackPanel>
                 <TextBlock Name="KpiPressureChats" Text="" FontSize="11.5" Foreground="#8A87A0" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Name="TodayEmailBreakdownText" Text="" FontSize="10.5" Foreground="#7A778F" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
               </StackPanel>
 
               <!-- Inline Minimal Stats -->
@@ -592,7 +580,7 @@
             <StackPanel>
               <TextBlock Text="قوانین توقف و هشدار" FontSize="14.5" FontWeight="Bold" Foreground="#421E75" Margin="0,0,0,10"/>
               <CheckBox Name="ChkShowPopups" Content="نمایش کارت شناور «مکث» روی صفحه" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
-              <CheckBox Name="ChkStrictMode" Content="حالت سخت‌گیرانه (آستانه‌های ۲۵٪ حساس‌تر + ماندگاری و تکرار هشدار بحرانی)" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
+              <CheckBox Name="ChkStrictMode" Content="حالت سخت‌گیرانه (کاهش ۲۰٪ تمام آستانه‌ها + ماندگاری و تکرار هشدار بحرانی)" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
               <CheckBox Name="ChkWarnHeavy" Content="هشدار هنگام استفاده از مدل سنگین در چت پرحجم" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
               <CheckBox Name="ChkWarnSwitch" Content="هشدار هنگام تغییر مدل وسط گفتگو" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
               <CheckBox Name="ChkWarnOrch" Content="هشدار هنگام فعال شدن جابه‌جایی خودکار مدل‌ها" FontSize="13" Foreground="#1C0D31" Margin="0,5"/>
@@ -635,7 +623,7 @@
               </Grid>
 
               <TextBlock Text="اکانت‌های مجاز برای ارسال گزارش به ادمین" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,2,0,3"/>
-              <TextBlock Text="فقط گزارش این اکانت‌ها (ایمیل یا @domain.com) به ادمین ارسال می‌شود تا اکانت‌های شخصی قاطی نشوند. اگر خالی باشد، همه ارسال می‌شوند." FontSize="10.5" Foreground="#7A778F" TextWrapping="Wrap" Margin="0,0,0,6"/>
+              <TextBlock Text="تا زمانی که حداقل یک ایمیل اضافه نکنید، هیچ گزارشی به ادمین ارسال نمی‌شود. حذف ایمیل فقط از پنل ادمین امکان‌پذیر است." FontSize="10.5" Foreground="#7A778F" TextWrapping="Wrap" Margin="0,0,0,6"/>
               <Grid Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -648,6 +636,7 @@
                 <Button Name="BtnAddActiveWorkEmail" Grid.Column="2" Content="اکانت فعلی" Cursor="Hand" Height="32" Padding="10,0" Margin="6,0,0,0"
                         Background="#F4F3FD" Foreground="#421E75" BorderBrush="#DFDCF9" BorderThickness="1" FontSize="11.5" FontWeight="SemiBold"/>
               </Grid>
+              <WrapPanel Name="WorkEmailSuggestPanel" Orientation="Horizontal" Margin="0,0,0,4"/>
               <WrapPanel Name="WorkEmailChipsPanel" Orientation="Horizontal" Margin="0,0,0,10"/>
 
               <StackPanel Name="SyncUrlSection" Visibility="Collapsed">
@@ -899,7 +888,7 @@
         <TextBox Name="TxtOnboardMachine" FlowDirection="LeftToRight" Padding="10,8" FontSize="13" BorderBrush="#D8DCF0" Margin="0,0,0,11"/>
 
         <TextBlock Text="ایمیل‌های مجاز برای گزارش (چند اکانت)" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,0,0,3"/>
-        <TextBlock Text="ایمیل یا @domain.com را اضافه کنید تا فقط این اکانت‌ها در گزارش لحاظ شوند. اگر خالی باشد، همه اکانت‌ها لحاظ می‌شوند."
+        <TextBlock Text="تا زمانی که حداقل یک ایمیل اضافه نکنید، هیچ گزارشی ارسال نمی‌شود. حذف ایمیل فقط از پنل ادمین امکان‌پذیر است."
                    TextWrapping="Wrap" FontSize="10.5" Foreground="#7A778F" Margin="0,0,0,6"/>
         <Grid Margin="0,0,0,6">
           <Grid.ColumnDefinitions>
@@ -913,6 +902,7 @@
           <Button Name="BtnOnboardAddActive" Grid.Column="2" Content="اکانت فعلی" Cursor="Hand" Height="34" Padding="10,0" Margin="6,0,0,0"
                   Background="#F4F3FD" Foreground="#421E75" BorderBrush="#DFDCF9" BorderThickness="1" FontSize="11.5" FontWeight="SemiBold"/>
         </Grid>
+        <WrapPanel Name="OnboardEmailSuggestPanel" Orientation="Horizontal" Margin="0,0,0,4"/>
         <WrapPanel Name="OnboardEmailChipsPanel" Orientation="Horizontal" Margin="0,0,0,10"/>
 
         <TextBlock Text="لینک همگام‌سازی سازمان (اختیاری)" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,0,0,5"/>
@@ -921,88 +911,6 @@
         <Button Name="BtnOnboardSave" Content="ذخیره و شروع" Cursor="Hand" Height="40"
                 Background="#421E75" Foreground="White" BorderThickness="0" FontSize="13.5" FontWeight="Bold"/>
         <TextBlock Name="OnboardError" Text="" Foreground="#EF4444" FontSize="12" Margin="0,8,0,0" HorizontalAlignment="Center"/>
-      </StackPanel>
-    </Border>
-  </Grid>
-
-  <!-- Forced Update / Post-Update Success Backdrop Overlay (blurs MainShell behind it) -->
-  <Grid Name="UpdateOverlay" Background="#591C0D31" Visibility="Collapsed" Opacity="0">
-    <Border Name="UpdateCard" Width="410" VerticalAlignment="Center" HorizontalAlignment="Center"
-            Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="22" Padding="30,28"
-            RenderTransformOrigin="0.5,0.5">
-      <Border.RenderTransform>
-        <ScaleTransform x:Name="UpdateCardScale" ScaleX="0.92" ScaleY="0.92"/>
-      </Border.RenderTransform>
-      <Border.Effect>
-        <DropShadowEffect BlurRadius="36" ShadowDepth="10" Opacity="0.22" Color="#1C0D31"/>
-      </Border.Effect>
-      <StackPanel HorizontalAlignment="Stretch">
-        <!-- Animated Icon Badge -->
-        <Grid Width="68" Height="68" HorizontalAlignment="Center" Margin="0,0,0,16">
-          <Ellipse Name="UpdateIconPulse" Width="68" Height="68" Fill="#421E75" Opacity="0.14" RenderTransformOrigin="0.5,0.5">
-            <Ellipse.RenderTransform>
-              <ScaleTransform x:Name="UpdatePulseScale" ScaleX="1" ScaleY="1"/>
-            </Ellipse.RenderTransform>
-          </Ellipse>
-          <Ellipse Name="UpdateSpinnerRing" Width="60" Height="60" Stroke="#421E75" StrokeThickness="3.5"
-                   StrokeDashArray="6 4" StrokeStartLineCap="Round" Visibility="Collapsed"
-                   RenderTransformOrigin="0.5,0.5">
-            <Ellipse.RenderTransform>
-              <RotateTransform x:Name="UpdateSpinnerRotate" Angle="0"/>
-            </Ellipse.RenderTransform>
-          </Ellipse>
-          <Border Name="UpdateIconBg" Width="50" Height="50" CornerRadius="25" Background="#421E75"
-                  HorizontalAlignment="Center" VerticalAlignment="Center">
-            <Grid>
-              <Path Name="UpdateIconDownload" Data="M12,4 V15 M7.5,11 L12,15.5 L16.5,11 M5,19 H19"
-                    Stroke="White" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                    Width="22" Height="22" Stretch="Uniform" FlowDirection="LeftToRight" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              <Path Name="UpdateIconCheck" Data="M5,12.5 L9.8,17.3 L19,7.5"
-                    Stroke="White" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                    Width="22" Height="22" Stretch="Uniform" FlowDirection="LeftToRight" HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Visibility="Collapsed"/>
-            </Grid>
-          </Border>
-        </Grid>
-
-        <!-- Version Pill -->
-        <Border Name="UpdateVersionPill" Background="#F4F3FD" BorderBrush="#DFDCF9" BorderThickness="1"
-                CornerRadius="12" Padding="10,3" HorizontalAlignment="Center" Margin="0,0,0,10">
-          <TextBlock Name="UpdateOverlayVersion" Text="v2.3.0" FontSize="11.5" FontWeight="Bold"
-                     Foreground="#421E75" FlowDirection="LeftToRight"/>
-        </Border>
-
-        <TextBlock Name="UpdateOverlayTitle" Text="نسخه جدید مکث آماده است" FontSize="18.5" FontWeight="Bold"
-                   Foreground="#1C0D31" HorizontalAlignment="Center" TextAlignment="Center"/>
-        <TextBlock Name="UpdateOverlayDesc" Text="برای ادامه استفاده با آخرین بهبودها و مدل‌های جدید، لطفاً آپدیت را دریافت و نصب کنید."
-                   TextWrapping="Wrap" FontSize="12.5" Foreground="#64617A" HorizontalAlignment="Center"
-                   TextAlignment="Center" Margin="0,8,0,18"/>
-
-        <!-- Animated Download Progress Bar -->
-        <StackPanel Name="UpdateProgressWrap" Visibility="Collapsed" Margin="0,0,0,18">
-          <Grid Margin="0,0,0,6">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="در حال دریافت بسته آپدیت..." FontSize="11.5" Foreground="#64617A"/>
-            <TextBlock Name="UpdateProgressPct" Grid.Column="1" Text="۰٪" FontSize="11.5" FontWeight="Bold" Foreground="#421E75"/>
-          </Grid>
-          <ProgressBar Name="UpdateProgressBar" Height="8" Minimum="0" Maximum="100" Value="0"
-                       Background="#ECEEF5" Foreground="#421E75" FlowDirection="LeftToRight"/>
-        </StackPanel>
-
-        <Button Name="BtnOverlayUpdate" Content="دریافت و نصب آپدیت" Cursor="Hand" Height="42"
-                Background="#421E75" Foreground="White" BorderThickness="0" FontSize="13.5" FontWeight="Bold">
-          <Button.Resources>
-            <Style TargetType="Border">
-              <Setter Property="CornerRadius" Value="12"/>
-            </Style>
-          </Button.Resources>
-        </Button>
-
-        <TextBlock Name="UpdateOverlayStatus" Text="" FontSize="11.5" Foreground="#B91C1C"
-                   TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed"/>
       </StackPanel>
     </Border>
   </Grid>
