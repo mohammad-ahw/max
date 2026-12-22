@@ -4753,13 +4753,20 @@ namespace QuotaGuard
                 {
                     if (!onboardEmails.Contains(em)) onboardEmails.Add(em);
                 }
+                if (onboardEmails.Count == 0)
+                {
+                    onboardError.Text = "حداقل یک ایمیل کاری اضافه کنید (یا روی «اکانت فعلی» کلیک کنید).";
+                    return;
+                }
                 var cfg = DataStore.LoadConfig();
                 cfg.userName = name;
                 cfg.workEmail = DataStore.JoinAccountList(onboardEmails);
                 string mach = (txtOnboardMachine.Text ?? "").Trim();
                 cfg.machineId = string.IsNullOrWhiteSpace(mach) ? Environment.MachineName : mach;
-                cfg.syncUrl = (txtOnboardSyncUrl.Text ?? "").Trim();
+                string enteredSync = (txtOnboardSyncUrl.Text ?? "").Trim();
+                cfg.syncUrl = string.IsNullOrWhiteSpace(enteredSync) ? GuardConfig.DefaultSyncUrl : enteredSync;
                 DataStore.SaveConfig(cfg);
+                foreach (var em in onboardEmails) CloudSync.NotifyEmailAddedAsync(em);
                 settingsLoaded = false;
                 onboardInitialized = false;
                 onboardingOverlay.Visibility = Visibility.Collapsed;
@@ -8944,7 +8951,15 @@ namespace QuotaGuard
             txtWorkEmail.Text = "";
             RenderAccountChips(workEmailChipsPanel, existingWork, RemoveWorkEmail, ThemeEngine.Detect(), cfg.adminUnlocked);
             RenderEmailSuggestions(workEmailSuggestPanel, existingWork, cfg, AddSuggestedWorkEmail, ThemeEngine.Detect());
-            cfg.syncUrl = (txtSyncUrl.Text ?? "").Trim();
+            if (cfg.adminUnlocked)
+            {
+                string su = (txtSyncUrl.Text ?? "").Trim();
+                cfg.syncUrl = string.IsNullOrWhiteSpace(su) ? GuardConfig.DefaultSyncUrl : su;
+            }
+            else if (string.IsNullOrWhiteSpace(cfg.syncUrl))
+            {
+                cfg.syncUrl = GuardConfig.DefaultSyncUrl;
+            }
             cfg.strictMode = chkStrictMode.IsChecked == true;
             cfg.showPopups = chkShowPopups.IsChecked == true;
             cfg.warnHeavyModel = chkWarnHeavy.IsChecked == true;

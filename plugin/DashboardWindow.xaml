@@ -1051,8 +1051,10 @@
         <WrapPanel Name="OnboardEmailSuggestPanel" Orientation="Horizontal" Margin="0,0,0,4"/>
         <WrapPanel Name="OnboardEmailChipsPanel" Orientation="Horizontal" Margin="0,0,0,10"/>
 
-        <TextBlock Text="لینک همگام‌سازی سازمان (اختیاری)" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,0,0,5"/>
-        <TextBox Name="TxtOnboardSyncUrl" FlowDirection="LeftToRight" Padding="10,8" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,16"/>
+        <StackPanel Visibility="Collapsed">
+          <TextBlock Text="لینک همگام‌سازی سازمان (اختیاری)" FontSize="12" FontWeight="SemiBold" Foreground="#1C0D31" Margin="0,0,0,5"/>
+          <TextBox Name="TxtOnboardSyncUrl" FlowDirection="LeftToRight" Padding="10,8" FontSize="12.5" BorderBrush="#D8DCF0" Margin="0,0,0,16"/>
+        </StackPanel>
 
         <Button Name="BtnOnboardSave" Content="ذخیره و شروع" Cursor="Hand" Height="40"
                 Background="#421E75" Foreground="White" BorderThickness="0" FontSize="13.5" FontWeight="Bold"/>
