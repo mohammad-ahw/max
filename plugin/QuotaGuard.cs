@@ -8188,8 +8188,84 @@ namespace QuotaGuard
                     }
                     else
                     {
+                        DateTime todayD = DateTime.Now.Date;
+                        int daysSinceSat = ((int)todayD.DayOfWeek - (int)DayOfWeek.Saturday + 7) % 7;
+                        DateTime weekStartD = todayD.AddDays(-daysSinceSat);
+
+                        var aToday = new List<ConversationInfo>();
+                        var aWeekByDay = new Dictionary<DateTime, List<ConversationInfo>>();
+                        var aOlderByDay = new Dictionary<DateTime, List<ConversationInfo>>();
                         foreach (var c in shownChats)
-                            bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                        {
+                            DateTime ld = c.UpdatedAt.ToLocalTime().Date;
+                            if (ld == todayD)
+                                aToday.Add(c);
+                            else if (ld >= weekStartD)
+                            {
+                                if (!aWeekByDay.ContainsKey(ld)) aWeekByDay[ld] = new List<ConversationInfo>();
+                                aWeekByDay[ld].Add(c);
+                            }
+                            else
+                            {
+                                if (!aOlderByDay.ContainsKey(ld)) aOlderByDay[ld] = new List<ConversationInfo>();
+                                aOlderByDay[ld].Add(c);
+                            }
+                        }
+
+                        if (aToday.Count > 0)
+                        {
+                            bodyStack.Children.Add(BuildSectionHeader("امروز", aToday.Count));
+                            foreach (var c in aToday)
+                                bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                        }
+
+                        if (aWeekByDay.Count > 0)
+                        {
+                            int weekTotal = 0;
+                            foreach (var kv in aWeekByDay) weekTotal += kv.Value.Count;
+                            bodyStack.Children.Add(BuildSectionHeader("هفته اخیر", weekTotal));
+                            var weekDates = new List<DateTime>(aWeekByDay.Keys);
+                            weekDates.Sort((a, b) => b.CompareTo(a));
+                            foreach (var d in weekDates)
+                            {
+                                string dayName = (d == todayD.AddDays(-1)) ? "دیروز" : PersianWeekdayShort(d.DayOfWeek);
+                                string jalaliDay = FormatJalaliDayShort(d);
+                                bodyStack.Children.Add(new TextBlock
+                                {
+                                    Text = dayName + " · " + jalaliDay,
+                                    FontSize = 11,
+                                    FontWeight = FontWeights.SemiBold,
+                                    Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
+                                    Margin = new Thickness(4, 6, 4, 4)
+                                });
+                                foreach (var c in aWeekByDay[d])
+                                    bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                            }
+                        }
+
+                        if (aOlderByDay.Count > 0)
+                        {
+                            int olderTotal = 0;
+                            foreach (var kv in aOlderByDay) olderTotal += kv.Value.Count;
+                            bodyStack.Children.Add(BuildSectionHeader("قدیمی‌تر (تا ۳۰ روز)", olderTotal));
+                            var olderDates = new List<DateTime>(aOlderByDay.Keys);
+                            olderDates.Sort((a, b) => b.CompareTo(a));
+                            foreach (var d in olderDates)
+                            {
+                                string dayName = PersianWeekdayShort(d.DayOfWeek);
+                                string jalaliDay = FormatJalaliDayShort(d);
+                                bodyStack.Children.Add(new TextBlock
+                                {
+                                    Text = dayName + " · " + jalaliDay,
+                                    FontSize = 11,
+                                    FontWeight = FontWeights.SemiBold,
+                                    Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
+                                    Margin = new Thickness(4, 6, 4, 4)
+                                });
+                                foreach (var c in aOlderByDay[d])
+                                    bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                            }
+                        }
                     }
                     body.Child = bodyStack;
                     outer.Children.Add(body);
