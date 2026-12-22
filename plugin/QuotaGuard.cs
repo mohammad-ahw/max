@@ -1495,6 +1495,40 @@ namespace QuotaGuard
                     byte[] bytes = Encoding.UTF8.GetBytes(body);
                     using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
+
+                    // Backward-compatible fallback: also push any recent local conversations missing from team_cache
+                    // so older Code.gs deployments (without sync_snapshot) still receive the full 30-day history.
+                    var cachedTeam = DataStore.LoadCachedTeamSummary();
+                    var knownConvIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (cachedTeam != null && cachedTeam.Conversations != null)
+                    {
+                        foreach (var kc in cachedTeam.Conversations)
+                            if (!string.IsNullOrWhiteSpace(kc.ConversationId)) knownConvIds.Add(kc.ConversationId);
+                    }
+                    int pushedIndiv = 0;
+                    foreach (var cp in convPayloads)
+                    {
+                        if (pushedIndiv >= 15) break;
+                        string cid = DataStore.GetStr(cp, "conversationId", "");
+                        if (string.IsNullOrEmpty(cid) || knownConvIds.Contains(cid)) continue;
+                        var single = new Dictionary<string, object>(cp);
+                        single["type"] = "telemetry";
+                        single["userName"] = cfg.userName;
+                        single["machineId"] = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
+                        try
+                        {
+                            string sBody = DataStore.Serialize(single);
+                            var sReq = (HttpWebRequest)WebRequest.Create(cfg.syncUrl.Trim());
+                            sReq.Method = "POST";
+                            sReq.ContentType = "application/json; charset=utf-8";
+                            sReq.Timeout = 10000;
+                            byte[] sBytes = Encoding.UTF8.GetBytes(sBody);
+                            using (var ss = sReq.GetRequestStream()) ss.Write(sBytes, 0, sBytes.Length);
+                            using (var sResp = (HttpWebResponse)sReq.GetResponse()) { }
+                            pushedIndiv++;
+                        }
+                        catch { break; }
+                    }
                 }
                 catch { }
             });
@@ -9644,7 +9678,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.9";
+        public const string CurrentVersion = "2.6.0";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
