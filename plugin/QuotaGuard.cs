@@ -4531,6 +4531,17 @@ namespace QuotaGuard
                 };
             }
 
+            var notifCard = root.FindName("NotifCard") as Border;
+            var notifClipHost = root.FindName("NotifCardClipHost") as Grid;
+            if (notifCard != null && notifClipHost != null)
+            {
+                notifCard.SizeChanged += delegate
+                {
+                    if (notifCard.ActualWidth > 0 && notifCard.ActualHeight > 0)
+                        notifClipHost.Clip = new RectangleGeometry(new Rect(0, 0, notifCard.ActualWidth, notifCard.ActualHeight), 18, 18);
+                };
+            }
+
             if (modelRangePill != null && modelRangePopup != null)
             {
                 modelRangePopup.Closed += delegate { modelPopupClosedAt = DateTime.UtcNow; };
@@ -6490,10 +6501,10 @@ namespace QuotaGuard
             }
             else if (selectedModelRange == "month")
             {
+                DateTime monthCutoff = localToday.AddDays(-29);
                 foreach (var c in activeChats)
                 {
-                    var ld = c.UpdatedAt.ToLocalTime().DateTime;
-                    if (persCal.GetYear(ld) == curJYear && persCal.GetMonth(ld) == curJMonth)
+                    if (c.UpdatedAt.ToLocalTime().Date >= monthCutoff)
                         modelSourceChats.Add(c);
                 }
             }
@@ -7276,7 +7287,7 @@ namespace QuotaGuard
                 }
                 else if (uModelRange == "month")
                 {
-                    if (persCal.GetYear(ld) == curJY && persCal.GetMonth(ld) == curJM) filteredModelChats.Add(c);
+                    if (ld.Date >= todayLocal.AddDays(-29)) filteredModelChats.Add(c);
                 }
                 else
                 {

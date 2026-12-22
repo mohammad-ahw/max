@@ -475,7 +475,7 @@
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
 
-              <Border Grid.Column="0" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="16" Padding="20,16">
+              <Border Grid.Column="0" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="16" Padding="20,16" MinHeight="186">
                 <StackPanel>
                   <Grid Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
@@ -503,7 +503,7 @@
               </Border>
 
               <!-- Minimal Matte Gemini Notifications Card -->
-              <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True" MinHeight="148">
+              <Border Name="NotifCard" Grid.Column="2" CornerRadius="18" MinHeight="186">
                 <Border.Background>
                   <LinearGradientBrush x:Name="NotifCardBgBrush" StartPoint="0.05,0" EndPoint="0.95,1">
                     <GradientStop Color="#16325C" Offset="0"/>
@@ -530,8 +530,7 @@
                 <Border.Effect>
                   <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.10" Color="#0F2547"/>
                 </Border.Effect>
-                <Grid>
-                  <!-- Soft layered waves (blended toward previous soft-blurred look with slightly clearer presence) -->
+                <Grid Name="NotifCardClipHost">
                   <Canvas IsHitTestVisible="False" ClipToBounds="True">
                     <!-- Back wave (slowest, 18s) -->
                     <Path Width="1080" Height="170" Canvas.Left="0" Canvas.Bottom="-20"
