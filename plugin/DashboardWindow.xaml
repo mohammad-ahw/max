@@ -514,7 +514,7 @@
                 <Border.Triggers>
                   <EventTrigger RoutedEvent="FrameworkElement.Loaded">
                     <BeginStoryboard>
-                      <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                      <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="24">
                         <PointAnimation Storyboard.TargetName="NotifCardBgBrush" Storyboard.TargetProperty="StartPoint"
                                         From="0.02,0.0" To="0.28,0.16" Duration="0:0:9">
                           <PointAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></PointAnimation.EasingFunction>
@@ -551,7 +551,7 @@
                       <Path.Triggers>
                         <EventTrigger RoutedEvent="FrameworkElement.Loaded">
                           <BeginStoryboard>
-                            <Storyboard RepeatBehavior="Forever">
+                            <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="24">
                               <DoubleAnimation Storyboard.TargetName="NotifWave1Shift" Storyboard.TargetProperty="X"
                                                From="0" To="-360" Duration="0:0:18"/>
                             </Storyboard>
@@ -579,7 +579,7 @@
                       <Path.Triggers>
                         <EventTrigger RoutedEvent="FrameworkElement.Loaded">
                           <BeginStoryboard>
-                            <Storyboard RepeatBehavior="Forever">
+                            <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="24">
                               <DoubleAnimation Storyboard.TargetName="NotifWave2Shift" Storyboard.TargetProperty="X"
                                                From="-360" To="0" Duration="0:0:13"/>
                             </Storyboard>
@@ -607,7 +607,7 @@
                       <Path.Triggers>
                         <EventTrigger RoutedEvent="FrameworkElement.Loaded">
                           <BeginStoryboard>
-                            <Storyboard RepeatBehavior="Forever">
+                            <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="24">
                               <DoubleAnimation Storyboard.TargetName="NotifWave3Shift" Storyboard.TargetProperty="X"
                                                From="0" To="-360" Duration="0:0:9.5"/>
                             </Storyboard>

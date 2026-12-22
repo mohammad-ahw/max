@@ -56,6 +56,15 @@ namespace QuotaGuard
                 }
                 var app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+                {
+                    try
+                    {
+                        string exText = e.ExceptionObject != null ? e.ExceptionObject.ToString() : "Unknown unhandled exception";
+                        File.AppendAllText(System.IO.Path.Combine(DataStore.StateDir, "app.log"), DateTimeOffset.Now.ToString("o") + " [Unhandled] " + exText + Environment.NewLine);
+                    }
+                    catch { }
+                };
                 app.DispatcherUnhandledException += delegate(object sender, DispatcherUnhandledExceptionEventArgs e)
                 {
                     try { File.AppendAllText(System.IO.Path.Combine(DataStore.StateDir, "app.log"), DateTimeOffset.Now.ToString("o") + " " + e.Exception.ToString() + Environment.NewLine); } catch { }
@@ -225,6 +234,14 @@ namespace QuotaGuard
         static readonly object ConvCacheLock = new object();
         static readonly Dictionary<string, KeyValuePair<DateTime, ConversationInfo>> ConvFileCache = new Dictionary<string, KeyValuePair<DateTime, ConversationInfo>>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> ChatTitleCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static readonly object FileCacheLock = new object();
+        static DateTime cachedTeamMtime = DateTime.MinValue;
+        static TeamSummary cachedTeamSummary;
+        static DateTime cachedDailyMtime = DateTime.MinValue;
+        static Dictionary<string, long> cachedDailyBurn;
+        static DateTime cachedHourlyMtime = DateTime.MinValue;
+        static string cachedHourlyDate = "";
+        static Dictionary<int, long> cachedTodayHourly;
         static FontFamily cachedFont;
 
         public static FontFamily AppFont
@@ -338,7 +355,7 @@ namespace QuotaGuard
                 if (File.Exists(ConfigPath))
                 {
                     string raw = File.ReadAllText(ConfigPath, Utf8NoBom);
-                    var dict = Json.Deserialize<Dictionary<string, object>>(raw);
+                    var dict = TryParseJson(raw);
                     if (dict != null)
                     {
                         cfg.userName = GetStr(dict, "userName", cfg.userName);
@@ -408,7 +425,7 @@ namespace QuotaGuard
                     { "warnOrchestrator", cfg.warnOrchestrator }
                 };
                 string tmp = ConfigPath + ".tmp";
-                File.WriteAllText(tmp, Json.Serialize(dict), Utf8NoBom);
+                File.WriteAllText(tmp, Serialize(dict), Utf8NoBom);
                 if (File.Exists(ConfigPath)) File.Replace(tmp, ConfigPath, null);
                 else File.Move(tmp, ConfigPath);
 
@@ -512,7 +529,7 @@ namespace QuotaGuard
                 if (hooks.Count > 0) root["hooks"] = hooks;
                 else root.Remove("hooks");
 
-                File.WriteAllText(path, Json.Serialize(root), Utf8NoBom);
+                File.WriteAllText(path, Serialize(root), Utf8NoBom);
                 return true;
             }
             catch { return false; }
@@ -560,7 +577,7 @@ namespace QuotaGuard
                 root["env"] = env;
                 root["subagentPromptCacheTtl"] = "1h";
 
-                File.WriteAllText(path, Json.Serialize(root), Utf8NoBom);
+                File.WriteAllText(path, Serialize(root), Utf8NoBom);
                 return true;
             }
             catch { return false; }
@@ -809,7 +826,7 @@ namespace QuotaGuard
             {
                 if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
                 string raw = File.ReadAllText(filePath, Utf8NoBom);
-                var d = Json.Deserialize<Dictionary<string, object>>(raw);
+                var d = TryParseJson(raw);
                 if (d == null) return;
                 d["warnedLong"] = false;
                 d["warnedHeavy"] = false;
@@ -821,7 +838,7 @@ namespace QuotaGuard
                 d["warnedCmd"] = false;
                 d["mutedChat"] = false;
                 d["strictReason"] = "";
-                File.WriteAllText(filePath, Json.Serialize(d), Utf8NoBom);
+                File.WriteAllText(filePath, Serialize(d), Utf8NoBom);
             }
             catch { }
         }
@@ -836,10 +853,10 @@ namespace QuotaGuard
                     : System.IO.Path.Combine(StateDir, conversationIdOrPath + ".json");
                 if (!File.Exists(filePath)) return false;
                 string raw = File.ReadAllText(filePath, Utf8NoBom);
-                var d = Json.Deserialize<Dictionary<string, object>>(raw);
+                var d = TryParseJson(raw);
                 if (d == null) return false;
                 d["mutedChat"] = muted;
-                File.WriteAllText(filePath, Json.Serialize(d), Utf8NoBom);
+                File.WriteAllText(filePath, Serialize(d), Utf8NoBom);
                 return true;
             }
             catch { return false; }
@@ -1083,26 +1100,43 @@ namespace QuotaGuard
             {
                 string p = System.IO.Path.Combine(StateDir, "daily_usage.json");
                 if (!File.Exists(p)) return map;
+                DateTime mtime = File.GetLastWriteTimeUtc(p);
+                string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                lock (FileCacheLock)
+                {
+                    if (cachedTodayHourly != null && cachedHourlyMtime == mtime && cachedHourlyDate == todayKey)
+                        return new Dictionary<int, long>(cachedTodayHourly);
+                }
                 var root = TryParseJson(File.ReadAllText(p, Utf8NoBom));
                 if (root == null) return map;
-                string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 object rawEntry;
-                if (!root.TryGetValue(todayKey, out rawEntry)) return map;
-                var entry = rawEntry as Dictionary<string, object>;
-                if (entry == null) return map;
-                object rawH;
-                if (!entry.TryGetValue("hourly", out rawH)) return map;
-                var hMap = rawH as Dictionary<string, object>;
-                if (hMap == null) return map;
-                foreach (var kv in hMap)
+                if (root.TryGetValue(todayKey, out rawEntry))
                 {
-                    int hr;
-                    if (int.TryParse(kv.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out hr) && hr >= 0 && hr <= 23)
+                    var entry = rawEntry as Dictionary<string, object>;
+                    object rawH;
+                    if (entry != null && entry.TryGetValue("hourly", out rawH))
                     {
-                        long val;
-                        if (long.TryParse(Convert.ToString(kv.Value, CultureInfo.InvariantCulture), out val) && val > 0)
-                            map[hr] = val;
+                        var hMap = rawH as Dictionary<string, object>;
+                        if (hMap != null)
+                        {
+                            foreach (var kv in hMap)
+                            {
+                                int hr;
+                                if (int.TryParse(kv.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out hr) && hr >= 0 && hr <= 23)
+                                {
+                                    long val;
+                                    if (long.TryParse(Convert.ToString(kv.Value, CultureInfo.InvariantCulture), out val) && val > 0)
+                                        map[hr] = val;
+                                }
+                            }
+                        }
                     }
+                }
+                lock (FileCacheLock)
+                {
+                    cachedHourlyMtime = mtime;
+                    cachedHourlyDate = todayKey;
+                    cachedTodayHourly = new Dictionary<int, long>(map);
                 }
             }
             catch { }
@@ -1116,6 +1150,12 @@ namespace QuotaGuard
             {
                 string p = System.IO.Path.Combine(StateDir, "daily_usage.json");
                 if (!File.Exists(p)) return map;
+                DateTime mtime = File.GetLastWriteTimeUtc(p);
+                lock (FileCacheLock)
+                {
+                    if (cachedDailyBurn != null && cachedDailyMtime == mtime)
+                        return new Dictionary<string, long>(cachedDailyBurn, StringComparer.Ordinal);
+                }
                 var root = TryParseJson(File.ReadAllText(p, Utf8NoBom));
                 if (root == null) return map;
                 foreach (var kv in root)
@@ -1129,6 +1169,11 @@ namespace QuotaGuard
                         if (map.ContainsKey(nk)) map[nk] += val;
                         else map[nk] = val;
                     }
+                }
+                lock (FileCacheLock)
+                {
+                    cachedDailyMtime = mtime;
+                    cachedDailyBurn = new Dictionary<string, long>(map, StringComparer.Ordinal);
                 }
             }
             catch { }
@@ -1184,7 +1229,7 @@ namespace QuotaGuard
                     if (line.Length == 0) continue;
                     try
                     {
-                        var d = Json.Deserialize<Dictionary<string, object>>(line);
+                        var d = TryParseJson(line);
                         if (d == null) continue;
                         var item = new HistoryItem
                         {
@@ -1384,8 +1429,23 @@ namespace QuotaGuard
         {
             try
             {
-                if (File.Exists(TeamCachePath))
-                    return ParseTeamSummary(File.ReadAllText(TeamCachePath, Utf8NoBom));
+                if (!File.Exists(TeamCachePath)) return null;
+                DateTime mtime = File.GetLastWriteTimeUtc(TeamCachePath);
+                lock (FileCacheLock)
+                {
+                    if (cachedTeamSummary != null && cachedTeamMtime == mtime)
+                        return cachedTeamSummary;
+                }
+                var parsed = ParseTeamSummary(File.ReadAllText(TeamCachePath, Utf8NoBom));
+                if (parsed != null)
+                {
+                    lock (FileCacheLock)
+                    {
+                        cachedTeamMtime = mtime;
+                        cachedTeamSummary = parsed;
+                    }
+                }
+                return parsed;
             }
             catch { }
             return null;
@@ -1393,7 +1453,12 @@ namespace QuotaGuard
 
         public static void SaveTeamCache(string jsonText)
         {
-            try { File.WriteAllText(TeamCachePath, jsonText, Utf8NoBom); } catch { }
+            try
+            {
+                File.WriteAllText(TeamCachePath, jsonText, Utf8NoBom);
+                lock (FileCacheLock) { cachedTeamMtime = DateTime.MinValue; cachedTeamSummary = null; }
+            }
+            catch { }
         }
 
         public static Dictionary<string, object> TryParseJson(string text)
@@ -1826,7 +1891,7 @@ namespace QuotaGuard
                 }
             };
 
-            refreshDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            refreshDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
             refreshDebounce.Tick += delegate
             {
                 refreshDebounce.Stop();
@@ -1918,13 +1983,16 @@ namespace QuotaGuard
         {
             try
             {
-                watcher = new FileSystemWatcher(DataStore.StateDir);
+                watcher = new FileSystemWatcher(DataStore.StateDir, "*.json");
                 watcher.IncludeSubdirectories = false;
                 watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime;
-                FileSystemEventHandler onChange = delegate
+                FileSystemEventHandler onChange = delegate(object s, FileSystemEventArgs e)
                 {
+                    string fname = e != null ? (e.Name ?? "") : "";
+                    if (string.Equals(fname, "team_cache.json", StringComparison.OrdinalIgnoreCase)) return;
                     app.Dispatcher.BeginInvoke(new Action(delegate
                     {
+                        if (dashboard == null || !dashboard.IsVisible) return;
                         refreshDebounce.Stop();
                         refreshDebounce.Start();
                     }));
@@ -1985,11 +2053,17 @@ namespace QuotaGuard
         {
             if (exiting) return;
             if (dashboard == null) dashboard = new DashboardWindow(this);
-            dashboard.RefreshData();
             if (!dashboard.IsVisible) dashboard.Show();
             if (dashboard.WindowState == WindowState.Minimized) dashboard.WindowState = WindowState.Normal;
             dashboard.Activate();
-            dashboard.SyncWithCloud(false);
+            app.Dispatcher.BeginInvoke(new Action(delegate
+            {
+                if (dashboard != null && dashboard.IsVisible)
+                {
+                    dashboard.RefreshData();
+                    dashboard.SyncWithCloud(false);
+                }
+            }), DispatcherPriority.Background);
         }
 
         static System.Drawing.Icon MarkIcon(ThemePalette pal)
@@ -4688,11 +4762,24 @@ namespace QuotaGuard
 
         bool allowClose;
         bool settingsLoaded;
+        bool isRefreshing;
+        int todayChatLimit = 15;
+        int weekChatLimit = 25;
         string activeView = "overview";
         string selectedStatusFilter = "همه وضعیت‌ها";
         string selectedAdminStatusFilter = "همه وضعیت‌ها";
         readonly List<DateTime> brandClicks = new List<DateTime>();
         readonly HashSet<string> expandedAdminUsers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> expandedAdminSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, int> adminChatLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        static readonly Geometry MuteIconGeometry = CreateFrozenGeometry("M11,5 L6,9 H2 V15 H6 L11,19 V5 Z M23,9 L17,15 M17,9 L23,15");
+        static readonly Geometry UnmuteIconGeometry = CreateFrozenGeometry("M11,5 L6,9 H2 V15 H6 L11,19 V5 Z M15.54,8.46 A5,5 0 0,1 15.54,15.54 M19.07,4.93 A10,10 0 0,1 19.07,19.07");
+        static Geometry CreateFrozenGeometry(string data)
+        {
+            var g = Geometry.Parse(data);
+            if (g != null && g.CanFreeze) g.Freeze();
+            return g;
+        }
         DispatcherTimer footerStatusTimer;
         DispatcherTimer settingsMsgTimer;
 
@@ -5342,6 +5429,7 @@ namespace QuotaGuard
             {
                 pageTitle.Text = "وضعیت مصرف";
                 pageSubtitle.Text = "";
+                RefreshData();
             }
             else if (view == "admin")
             {
@@ -5420,6 +5508,20 @@ namespace QuotaGuard
 
         public void RefreshData()
         {
+            if (isRefreshing) return;
+            isRefreshing = true;
+            try
+            {
+                RefreshDataCore();
+            }
+            finally
+            {
+                isRefreshing = false;
+            }
+        }
+
+        void RefreshDataCore()
+        {
             var cfg = DataStore.LoadConfig();
 
             if (string.IsNullOrWhiteSpace(cfg.userName))
@@ -5488,6 +5590,18 @@ namespace QuotaGuard
 
             // 1. User's personal data (last 7 days)
             var localChatsAll = DataStore.LoadLocalConversations(cfg);
+            var detectedTheme = ThemeEngine.Detect();
+            string themeKey = (detectedTheme.IsDark ? "D:" : "L:") + detectedTheme.Name + ":" + detectedTheme.WindowBg.ToString();
+            if (themeKey != lastAppliedThemeKey)
+            {
+                lastAppliedThemeKey = themeKey;
+                ThemeEngine.ApplyToDashboardTree(rootGrid, detectedTheme);
+            }
+
+            TeamSummary teamCached = hasSync ? DataStore.LoadCachedTeamSummary() : null;
+
+            if (activeView == "overview")
+            {
             DateTime todayDate = DateTime.Now.Date;
             DateTimeOffset cutoff7d = new DateTimeOffset(todayDate.AddDays(-6), DateTimeOffset.Now.Offset);
             var activeUserChatsAll = new List<ConversationInfo>();
@@ -5525,7 +5639,6 @@ namespace QuotaGuard
                     activeUserChats.Add(c);
                 }
             }
-            var localHistory = DataStore.LoadLocalHistory(cfg);
 
             // Build 7-day daily burn map (merging daily_usage.json with conversation fallback)
             var dailyJson = DataStore.LoadDailyBurnMap();
@@ -5628,7 +5741,6 @@ namespace QuotaGuard
 
             if (hasSync && !string.IsNullOrWhiteSpace(activeEmail))
             {
-                var teamCached = DataStore.LoadCachedTeamSummary();
                 if (teamCached != null && teamCached.Conversations != null)
                 {
                     var peerSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -5671,7 +5783,6 @@ namespace QuotaGuard
             bool improvingTrend = prevHasComparable && prev4dAvg > 0 && avg3d > 0 && avg3d <= prev4dAvg * 0.85;
             bool risingTrend = prevHasComparable && prev4dAvg > 0 && avg3d >= prev4dAvg * 1.25;
 
-            var detectedTheme = ThemeEngine.Detect();
             string statusText;
             string statusNote;
             Color statusColor;
@@ -5796,14 +5907,6 @@ namespace QuotaGuard
                 }
             }
 
-            // Sync Dashboard theme with Antigravity Desktop / IDE automatically
-            string themeKey = (detectedTheme.IsDark ? "D:" : "L:") + detectedTheme.Name + ":" + detectedTheme.WindowBg.ToString();
-            if (themeKey != lastAppliedThemeKey)
-            {
-                lastAppliedThemeKey = themeKey;
-                ThemeEngine.ApplyToDashboardTree(rootGrid, detectedTheme);
-            }
-
             // Build filtered chart series: skip days below 4M tokens, collect up to selectedChartDays active days
             const long minChartBurn = 4000000L;
             var chartDayList = new List<DateTime>();
@@ -5845,11 +5948,12 @@ namespace QuotaGuard
 
             RenderOverviewInsights(activeUserChats, cfg);
             RenderConversations(activeUserChats, cfg);
+            }
 
             // 2. Admin view data (only render when admin tab is active so Overview stays instant)
             if (isAdmin && activeView == "admin")
             {
-                var team = hasSync ? DataStore.LoadCachedTeamSummary() : null;
+                var team = teamCached;
                 List<TeamUserSummary> users = new List<TeamUserSummary>();
                 List<ConversationInfo> adminChats = new List<ConversationInfo>();
                 long teamTokens = 0;
@@ -5866,6 +5970,7 @@ namespace QuotaGuard
                 }
                 else
                 {
+                    var localHistory = DataStore.LoadLocalHistory(cfg);
                     long sumTok = 0, sumHeavy = 0, sumFileKB = 0;
                     int sumSteps = 0, sumCmd = 0, sumMcp = 0, sumSub = 0;
                     string lastModel = "";
@@ -5970,7 +6075,7 @@ namespace QuotaGuard
                 RenderAccountChips(adminFilterChipsPanel, DataStore.ParseAccountList(cfg.adminAccountsFilter), RemoveAdminFilterEmail, detectedTheme, true);
                 RenderAdminUsersComparison(users, teamTokens, detectedTheme);
                 RenderAdminAccountQuotas(adminChats, cfg, detectedTheme);
-                RenderExpandableAdminUsers(users, adminChats, cfg);
+                RenderExpandableAdminUsers(users, adminChats, localChatsAll, cfg, detectedTheme);
             }
 
             if (!settingsLoaded)
@@ -7185,7 +7290,7 @@ namespace QuotaGuard
             }
         }
 
-        UIElement BuildAdminUserMiniDashboard(TeamUserSummary u, string uKey, List<ConversationInfo> userChats, GuardConfig cfg, ThemePalette pal)
+        UIElement BuildAdminUserMiniDashboard(TeamUserSummary u, string uKey, List<ConversationInfo> userChats, List<ConversationInfo> localChatsAll, GuardConfig cfg, ThemePalette pal)
         {
             var grid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
@@ -7673,7 +7778,7 @@ namespace QuotaGuard
             mStack.Children.Add(mHeader);
 
             // Filter & render using the exact same shared helpers as the main user dashboard
-            List<ConversationInfo> modelPool = isSelf ? DataStore.LoadLocalConversations(cfg) : userChats;
+            List<ConversationInfo> modelPool = isSelf ? (localChatsAll ?? userChats) : userChats;
             var filteredModelChats = FilterChatsByModelRange(modelPool, uModelRange);
             var mRowsHost = new StackPanel();
             PopulateModelBreakdownPanel(mRowsHost, filteredModelChats, 10.5, 6);
@@ -7868,7 +7973,7 @@ namespace QuotaGuard
             }
         }
 
-        void RenderExpandableAdminUsers(List<TeamUserSummary> users, List<ConversationInfo> adminChats, GuardConfig cfg)
+        void RenderExpandableAdminUsers(List<TeamUserSummary> users, List<ConversationInfo> adminChats, List<ConversationInfo> localChatsAll, GuardConfig cfg, ThemePalette pal)
         {
             adminUsersList.Children.Clear();
 
@@ -8256,7 +8361,7 @@ namespace QuotaGuard
                     };
                     var bodyStack = new StackPanel();
                     if (userChats.Count > 0 || u.TotalTokens > 0)
-                        bodyStack.Children.Add(BuildAdminUserMiniDashboard(u, uKey, userChats, cfg, ThemeEngine.Detect()));
+                        bodyStack.Children.Add(BuildAdminUserMiniDashboard(u, uKey, userChats, localChatsAll, cfg, pal));
                     if (shownChats.Count == 0)
                     {
                         bodyStack.Children.Add(new TextBlock
@@ -8296,31 +8401,71 @@ namespace QuotaGuard
                         if (aToday.Count > 0)
                         {
                             bodyStack.Children.Add(BuildSectionHeader("امروز", aToday.Count));
-                            foreach (var c in aToday)
-                                bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                            string todayLimKey = uKey + ":today";
+                            int todayLim;
+                            if (!adminChatLimits.TryGetValue(todayLimKey, out todayLim)) todayLim = 12;
+                            int showCount = Math.Min(aToday.Count, todayLim);
+                            for (int ti = 0; ti < showCount; ti++)
+                                bodyStack.Children.Add(BuildConversationCard(aToday[ti], cfg));
+                            if (aToday.Count > showCount)
+                            {
+                                int rem = aToday.Count - showCount;
+                                string capKey = todayLimKey;
+                                var btnMore = MakeLoadMoreButton("نمایش بیشتر (" + DataStore.FormatNumber(rem) + " گفتگوی دیگر)");
+                                btnMore.Click += delegate { adminChatLimits[capKey] = todayLim + 20; RefreshData(); };
+                                bodyStack.Children.Add(btnMore);
+                            }
                         }
 
                         if (aWeekByDay.Count > 0)
                         {
                             int weekTotal = 0;
                             foreach (var kv in aWeekByDay) weekTotal += kv.Value.Count;
-                            bodyStack.Children.Add(BuildSectionHeader("هفته اخیر", weekTotal));
-                            var weekDates = new List<DateTime>(aWeekByDay.Keys);
-                            weekDates.Sort((a, b) => b.CompareTo(a));
-                            foreach (var d in weekDates)
+                            string weekSecKey = uKey + ":week";
+                            bool weekOpen = expandedAdminSections.Contains(weekSecKey);
+                            var weekHdr = BuildCollapsibleSubHeader("هفته اخیر", weekTotal, weekOpen, delegate
                             {
-                                string dayName = (d == todayD.AddDays(-1)) ? "دیروز" : PersianWeekdayShort(d.DayOfWeek);
-                                string jalaliDay = FormatJalaliDayShort(d);
-                                bodyStack.Children.Add(new TextBlock
+                                if (expandedAdminSections.Contains(weekSecKey)) expandedAdminSections.Remove(weekSecKey);
+                                else expandedAdminSections.Add(weekSecKey);
+                                RefreshData();
+                            });
+                            bodyStack.Children.Add(weekHdr);
+
+                            if (weekOpen)
+                            {
+                                int weekLim;
+                                if (!adminChatLimits.TryGetValue(weekSecKey, out weekLim)) weekLim = 20;
+                                int rendered = 0;
+                                var weekDates = new List<DateTime>(aWeekByDay.Keys);
+                                weekDates.Sort((a, b) => b.CompareTo(a));
+                                foreach (var d in weekDates)
                                 {
-                                    Text = dayName + " · " + jalaliDay,
-                                    FontSize = 11,
-                                    FontWeight = FontWeights.SemiBold,
-                                    Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
-                                    Margin = new Thickness(4, 6, 4, 4)
-                                });
-                                foreach (var c in aWeekByDay[d])
-                                    bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                                    if (rendered >= weekLim) break;
+                                    string dayName = (d == todayD.AddDays(-1)) ? "دیروز" : PersianWeekdayShort(d.DayOfWeek);
+                                    string jalaliDay = FormatJalaliDayShort(d);
+                                    bodyStack.Children.Add(new TextBlock
+                                    {
+                                        Text = dayName + " · " + jalaliDay,
+                                        FontSize = 11,
+                                        FontWeight = FontWeights.SemiBold,
+                                        Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
+                                        Margin = new Thickness(4, 6, 4, 4)
+                                    });
+                                    foreach (var c in aWeekByDay[d])
+                                    {
+                                        if (rendered >= weekLim) break;
+                                        bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                                        rendered++;
+                                    }
+                                }
+                                if (weekTotal > rendered)
+                                {
+                                    int rem = weekTotal - rendered;
+                                    string capKey = weekSecKey;
+                                    var btnMore = MakeLoadMoreButton("نمایش بیشتر (" + DataStore.FormatNumber(rem) + " گفتگوی دیگر)");
+                                    btnMore.Click += delegate { adminChatLimits[capKey] = weekLim + 20; RefreshData(); };
+                                    bodyStack.Children.Add(btnMore);
+                                }
                             }
                         }
 
@@ -8328,23 +8473,51 @@ namespace QuotaGuard
                         {
                             int olderTotal = 0;
                             foreach (var kv in aOlderByDay) olderTotal += kv.Value.Count;
-                            bodyStack.Children.Add(BuildSectionHeader("قدیمی‌تر (تا ۳۰ روز)", olderTotal));
-                            var olderDates = new List<DateTime>(aOlderByDay.Keys);
-                            olderDates.Sort((a, b) => b.CompareTo(a));
-                            foreach (var d in olderDates)
+                            string olderSecKey = uKey + ":older";
+                            bool olderOpen = expandedAdminSections.Contains(olderSecKey);
+                            var olderHdr = BuildCollapsibleSubHeader("قدیمی‌تر (تا ۳۰ روز)", olderTotal, olderOpen, delegate
                             {
-                                string dayName = PersianWeekdayShort(d.DayOfWeek);
-                                string jalaliDay = FormatJalaliDayShort(d);
-                                bodyStack.Children.Add(new TextBlock
+                                if (expandedAdminSections.Contains(olderSecKey)) expandedAdminSections.Remove(olderSecKey);
+                                else expandedAdminSections.Add(olderSecKey);
+                                RefreshData();
+                            });
+                            bodyStack.Children.Add(olderHdr);
+
+                            if (olderOpen)
+                            {
+                                int olderLim;
+                                if (!adminChatLimits.TryGetValue(olderSecKey, out olderLim)) olderLim = 20;
+                                int rendered = 0;
+                                var olderDates = new List<DateTime>(aOlderByDay.Keys);
+                                olderDates.Sort((a, b) => b.CompareTo(a));
+                                foreach (var d in olderDates)
                                 {
-                                    Text = dayName + " · " + jalaliDay,
-                                    FontSize = 11,
-                                    FontWeight = FontWeights.SemiBold,
-                                    Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
-                                    Margin = new Thickness(4, 6, 4, 4)
-                                });
-                                foreach (var c in aOlderByDay[d])
-                                    bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                                    if (rendered >= olderLim) break;
+                                    string dayName = PersianWeekdayShort(d.DayOfWeek);
+                                    string jalaliDay = FormatJalaliDayShort(d);
+                                    bodyStack.Children.Add(new TextBlock
+                                    {
+                                        Text = dayName + " · " + jalaliDay,
+                                        FontSize = 11,
+                                        FontWeight = FontWeights.SemiBold,
+                                        Foreground = new SolidColorBrush(Color.FromRgb(122, 119, 143)),
+                                        Margin = new Thickness(4, 6, 4, 4)
+                                    });
+                                    foreach (var c in aOlderByDay[d])
+                                    {
+                                        if (rendered >= olderLim) break;
+                                        bodyStack.Children.Add(BuildConversationCard(c, cfg));
+                                        rendered++;
+                                    }
+                                }
+                                if (olderTotal > rendered)
+                                {
+                                    int rem = olderTotal - rendered;
+                                    string capKey = olderSecKey;
+                                    var btnMore = MakeLoadMoreButton("نمایش بیشتر (" + DataStore.FormatNumber(rem) + " گفتگوی دیگر)");
+                                    btnMore.Click += delegate { adminChatLimits[capKey] = olderLim + 20; RefreshData(); };
+                                    bodyStack.Children.Add(btnMore);
+                                }
                             }
                         }
                     }
@@ -8491,8 +8664,20 @@ namespace QuotaGuard
             }
             else
             {
-                foreach (var c in todayChats)
-                    conversationsList.Children.Add(BuildConversationCard(c, cfg));
+                int showToday = Math.Min(todayChats.Count, todayChatLimit);
+                for (int i = 0; i < showToday; i++)
+                    conversationsList.Children.Add(BuildConversationCard(todayChats[i], cfg));
+                if (todayChats.Count > showToday)
+                {
+                    int rem = todayChats.Count - showToday;
+                    var btnMoreToday = MakeLoadMoreButton("نمایش بیشتر (" + DataStore.FormatNumber(rem) + " گفتگوی دیگر)");
+                    btnMoreToday.Click += delegate
+                    {
+                        todayChatLimit += 25;
+                        RefreshData();
+                    };
+                    conversationsList.Children.Add(btnMoreToday);
+                }
             }
 
             weekSectionStart = null;
@@ -8589,8 +8774,10 @@ namespace QuotaGuard
                         byDay[d].Add(c);
                     }
 
+                    int renderedWeek = 0;
                     for (int di = 0; di < dayOrder.Count; di++)
                     {
+                        if (renderedWeek >= weekChatLimit) break;
                         DateTime d = dayOrder[di];
                         var list = byDay[d];
                         string dayName = (d == today.AddDays(-1)) ? "دیروز" : PersianWeekdayShort(d.DayOfWeek);
@@ -8642,7 +8829,22 @@ namespace QuotaGuard
                         weekDayMarkers.Add(new KeyValuePair<string, FrameworkElement>(dayLabel, dayBar));
 
                         for (int ci = 0; ci < list.Count; ci++)
+                        {
+                            if (renderedWeek >= weekChatLimit) break;
                             bodyPanel.Children.Add(BuildWeekChatRow(list[ci], cfg, ci == list.Count - 1));
+                            renderedWeek++;
+                        }
+                    }
+                    if (weekChats.Count > renderedWeek)
+                    {
+                        int remW = weekChats.Count - renderedWeek;
+                        var btnMoreWeek = MakeLoadMoreButton("نمایش بیشتر (" + DataStore.FormatNumber(remW) + " گفتگوی دیگر)");
+                        btnMoreWeek.Click += delegate
+                        {
+                            weekChatLimit += 25;
+                            RefreshData();
+                        };
+                        bodyPanel.Children.Add(btnMoreWeek);
                     }
                     accStack.Children.Add(bodyPanel);
                 }
@@ -9063,13 +9265,10 @@ namespace QuotaGuard
                 var captured = c.FilePath;
                 var isMutedNow = c.MutedChat;
                 var iconColor = isMutedNow ? Color.FromRgb(100, 97, 122) : Color.FromRgb(94, 91, 117);
-                // Speaker-mute / Speaker-on vector icon + text
-                string muteIconData = isMutedNow
-                    ? "M11,5 L6,9 H2 V15 H6 L11,19 V5 Z M15.54,8.46 A5,5 0 0,1 15.54,15.54 M19.07,4.93 A10,10 0 0,1 19.07,19.07"
-                    : "M11,5 L6,9 H2 V15 H6 L11,19 V5 Z M23,9 L17,15 M17,9 L23,15";
+                // Speaker-mute / Speaker-on frozen vector icon + text
                 var mutePath = new System.Windows.Shapes.Path
                 {
-                    Data = Geometry.Parse(muteIconData),
+                    Data = isMutedNow ? UnmuteIconGeometry : MuteIconGeometry,
                     Stroke = new SolidColorBrush(iconColor),
                     StrokeThickness = 1.6,
                     StrokeStartLineCap = PenLineCap.Round,
@@ -9152,20 +9351,90 @@ namespace QuotaGuard
 
             double tokR = cfg.stopTokens > 0 ? Math.Min(1.0, (double)c.LastTokens / cfg.stopTokens) : 0;
             double sizeR = cfg.stopSizeKB > 0 ? Math.Min(1.0, (double)c.LastSeenSize / (cfg.stopSizeKB * 1024.0)) : 0;
-            double ratio = Math.Max(tokR, sizeR);
-            stack.Children.Add(new ProgressBar
-            {
-                Height = 2.5,
-                Minimum = 0,
-                Maximum = 100,
-                Value = Math.Max(4, ratio * 100),
-                Background = new SolidColorBrush(Color.FromRgb(243, 244, 249)),
-                Foreground = new SolidColorBrush(dotClr),
-                BorderThickness = new Thickness(0)
-            });
+            double ratio = Math.Max(0.04, Math.Max(tokR, sizeR));
+            var barTrack = new Grid { Height = 2.5 };
+            barTrack.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ratio, GridUnitType.Star) });
+            barTrack.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0001, 1.0 - ratio), GridUnitType.Star) });
+            var barBg = new Border { Background = new SolidColorBrush(Color.FromRgb(243, 244, 249)), CornerRadius = new CornerRadius(2) };
+            Grid.SetColumnSpan(barBg, 2);
+            var barFill = new Border { Background = new SolidColorBrush(dotClr), CornerRadius = new CornerRadius(2) };
+            Grid.SetColumn(barFill, 0);
+            barTrack.Children.Add(barBg);
+            barTrack.Children.Add(barFill);
+            stack.Children.Add(barTrack);
 
             card.Child = stack;
             return card;
+        }
+
+        static Button MakeLoadMoreButton(string text)
+        {
+            return new Button
+            {
+                Content = text,
+                Cursor = Cursors.Hand,
+                Height = 34,
+                Margin = new Thickness(0, 4, 0, 12),
+                Padding = new Thickness(16, 0, 16, 0),
+                Background = new SolidColorBrush(Color.FromRgb(245, 244, 252)),
+                Foreground = new SolidColorBrush(Color.FromRgb(66, 30, 117)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(220, 218, 242)),
+                BorderThickness = new Thickness(1),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+        }
+
+        static Border BuildCollapsibleSubHeader(string title, int count, bool isOpen, Action onToggle)
+        {
+            var hdr = new Border
+            {
+                Background = new SolidColorBrush(isOpen ? Color.FromRgb(244, 243, 253) : Color.FromRgb(255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(230, 232, 242)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 10, 0, 8),
+                Cursor = Cursors.Hand
+            };
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(45, 40, 66)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = " · " + DataStore.FormatNumber(count),
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            Grid.SetColumn(left, 0);
+            g.Children.Add(left);
+
+            var pill = new TextBlock
+            {
+                Text = isOpen ? "بستن ▴" : "مشاهده ▾",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(66, 30, 117)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(pill, 1);
+            g.Children.Add(pill);
+
+            hdr.Child = g;
+            hdr.MouseLeftButtonUp += delegate { if (onToggle != null) onToggle(); };
+            return hdr;
         }
 
         static Border MakeCardChip(string text, Color bg, Color fg)
@@ -9725,7 +9994,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.6.1";
+        public const string CurrentVersion = "2.6.2";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
@@ -9770,6 +10039,7 @@ namespace QuotaGuard
         static UpdateState state = UpdateState.Idle;
         static string latestVersion = "";
         static string downloadUrl = "";
+        static string fallbackDownloadUrl = "";
         static string downloadedZipPath = "";
         static int progressPercent = 0;
         static string errorMessage = "";
@@ -9850,6 +10120,7 @@ namespace QuotaGuard
                     var js = new JavaScriptSerializer();
                     string foundVersion = "";
                     string foundUrl = "";
+                    string foundFallbackUrl = "";
 
                     // 0) Primary (instant, zero rate limit, zero CDN cache): HEAD redirect on github.com/<repo>/releases/latest
                     try
@@ -9885,6 +10156,7 @@ namespace QuotaGuard
                             {
                                 foundVersion = verClean;
                                 foundUrl = "https://github.com/" + GitHubRepo + "/releases/download/" + tag + "/QuotaGuard-v" + verClean + ".zip";
+                                foundFallbackUrl = "https://github.com/" + GitHubRepo + "/archive/refs/tags/" + tag + ".zip";
                             }
                         }
                     }
@@ -9893,7 +10165,33 @@ namespace QuotaGuard
                         Log("Redirect check skipped: " + ex.Message);
                     }
 
-                    // 1) Secondary: GitHub Releases latest REST API endpoint
+                    // 1) Secondary (zero rate limit): raw plugin.json on main branch
+                    if (string.IsNullOrEmpty(foundVersion))
+                    {
+                        try
+                        {
+                            string rawJson = FetchText(
+                                "https://raw.githubusercontent.com/" + GitHubRepo + "/main/plugin/plugin.json",
+                                "application/json");
+                            var pj = js.Deserialize<Dictionary<string, object>>(rawJson);
+                            if (pj != null)
+                            {
+                                object verObj;
+                                if (pj.TryGetValue("version", out verObj) && verObj != null)
+                                {
+                                    foundVersion = verObj.ToString().Trim().TrimStart('v', 'V');
+                                    foundUrl = "https://github.com/" + GitHubRepo + "/archive/refs/heads/main.zip";
+                                    foundFallbackUrl = "";
+                                }
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log("Fallback main check skipped: " + ex.Message);
+                        }
+                    }
+
+                    // 2) Last resort: GitHub Releases REST API (subject to 60/hr IP rate limit)
                     if (string.IsNullOrEmpty(foundVersion))
                     {
                         try
@@ -9937,42 +10235,19 @@ namespace QuotaGuard
                         }
                         catch (Exception ex)
                         {
-                            Log("Releases check skipped: " + ex.Message);
-                        }
-                    }
-
-                    // 2) Fallback: raw plugin.json on main branch
-                    if (string.IsNullOrEmpty(foundVersion))
-                    {
-                        try
-                        {
-                            string rawJson = FetchText(
-                                "https://raw.githubusercontent.com/" + GitHubRepo + "/main/plugin/plugin.json",
-                                "application/json");
-                            var pj = js.Deserialize<Dictionary<string, object>>(rawJson);
-                            if (pj != null)
-                            {
-                                object verObj;
-                                if (pj.TryGetValue("version", out verObj) && verObj != null)
-                                {
-                                    foundVersion = verObj.ToString().Trim().TrimStart('v', 'V');
-                                    foundUrl = "https://github.com/" + GitHubRepo + "/archive/refs/heads/main.zip";
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Log("Fallback main check skipped: " + ex.Message);
+                            Log("Releases API check skipped: " + ex.Message);
                         }
                     }
 
                     if (!string.IsNullOrEmpty(foundVersion) && !string.IsNullOrEmpty(foundUrl) &&
                         IsNewerVersion(foundVersion, CurrentVersion))
                     {
+                        Log("New version available: v" + foundVersion + " (current v" + CurrentVersion + ")");
                         lock (Sync)
                         {
                             latestVersion = foundVersion;
                             downloadUrl = foundUrl;
+                            fallbackDownloadUrl = foundFallbackUrl;
                             state = UpdateState.Available;
                             errorMessage = "";
                             progressPercent = 0;
@@ -9994,18 +10269,24 @@ namespace QuotaGuard
         public static void DownloadAsync(Action onChanged)
         {
             string url;
+            string fallbackUrl;
             string ver;
             lock (Sync)
             {
                 if (state == UpdateState.Downloading || string.IsNullOrEmpty(downloadUrl)) return;
                 url = downloadUrl;
+                fallbackUrl = fallbackDownloadUrl;
                 ver = latestVersion;
                 state = UpdateState.Downloading;
                 progressPercent = 0;
                 errorMessage = "";
             }
             if (onChanged != null) onChanged();
+            StartDownloadUrl(url, fallbackUrl, ver, onChanged);
+        }
 
+        static void StartDownloadUrl(string url, string fallbackUrl, string ver, Action onChanged)
+        {
             string tempDir = TempUpdateDir;
             try
             {
@@ -10035,8 +10316,14 @@ namespace QuotaGuard
                 if (e.Error != null || e.Cancelled)
                 {
                     string msg = e.Error != null ? e.Error.Message : "Canceled";
-                    Log("Download failed: " + msg);
+                    Log("Download failed (" + url + "): " + msg);
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                    if (!string.IsNullOrEmpty(fallbackUrl) && !string.Equals(url, fallbackUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Log("Retrying download via fallback tag archive: " + fallbackUrl);
+                        StartDownloadUrl(fallbackUrl, "", ver, onChanged);
+                        return;
+                    }
                     lock (Sync)
                     {
                         state = UpdateState.Idle;
@@ -10052,6 +10339,7 @@ namespace QuotaGuard
                     if (!fi.Exists || fi.Length < 1024)
                         throw new Exception("Downloaded package is empty or invalid.");
 
+                    Log("Downloaded update v" + ver + " (" + fi.Length + " bytes)");
                     lock (Sync)
                     {
                         downloadedZipPath = zipPath;
