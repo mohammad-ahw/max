@@ -6243,6 +6243,115 @@ namespace QuotaGuard
             }
         }
 
+        static List<ConversationInfo> FilterChatsByModelRange(List<ConversationInfo> source, string range)
+        {
+            var result = new List<ConversationInfo>();
+            if (source == null) return result;
+            DateTime nowLocal = DateTime.Now;
+            DateTime todayLocal = nowLocal.Date;
+            int daysSinceSat = ((int)nowLocal.DayOfWeek - (int)DayOfWeek.Saturday + 7) % 7;
+            DateTime weekStart = todayLocal.AddDays(-daysSinceSat);
+            DateTime monthCutoff = todayLocal.AddDays(-29);
+
+            foreach (var c in source)
+            {
+                if (c.MutedChat) continue;
+                DateTime ld = c.UpdatedAt.ToLocalTime().Date;
+                if (range == "today")
+                {
+                    if (ld == todayLocal) result.Add(c);
+                }
+                else if (range == "month")
+                {
+                    if (ld >= monthCutoff) result.Add(c);
+                }
+                else
+                {
+                    if (ld >= weekStart) result.Add(c);
+                }
+            }
+            return result;
+        }
+
+        static void PopulateModelBreakdownPanel(StackPanel target, List<ConversationInfo> chats, double fontSize, double rowGap)
+        {
+            if (target == null) return;
+            target.Children.Clear();
+            var weights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var heavyMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            long totalWeight = 0;
+            if (chats != null)
+            {
+                foreach (var c in chats)
+                {
+                    string m = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
+                    long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
+                    if (!weights.ContainsKey(m)) weights[m] = 0;
+                    weights[m] += w;
+                    if (c.IsHeavy) heavyMap[m] = true;
+                    totalWeight += w;
+                }
+            }
+            if (weights.Count == 0)
+            {
+                target.Children.Add(new TextBlock
+                {
+                    Text = "داده‌ای ثبت نشده",
+                    FontSize = fontSize,
+                    Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160))
+                });
+                return;
+            }
+            var sorted = new List<KeyValuePair<string, long>>(weights);
+            sorted.Sort((a, b) => b.Value.CompareTo(a.Value));
+            int take = Math.Min(4, sorted.Count);
+            for (int i = 0; i < take; i++)
+            {
+                var kv = sorted[i];
+                double pct = totalWeight > 0 ? (kv.Value * 100.0 / totalWeight) : 0;
+                bool isH = heavyMap.ContainsKey(kv.Key) && heavyMap[kv.Key];
+
+                var row = new StackPanel { Margin = new Thickness(0, i == 0 ? 0 : rowGap, 0, 0) };
+                var lbl = new Grid();
+                lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var nameTb = new TextBlock
+                {
+                    Text = kv.Key + (isH ? " (سنگین)" : ""),
+                    FontSize = fontSize,
+                    Foreground = new SolidColorBrush(isH ? Color.FromRgb(146, 64, 14) : Color.FromRgb(74, 71, 92)),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(nameTb, 0);
+                lbl.Children.Add(nameTb);
+
+                var pctTb = new TextBlock
+                {
+                    Text = DataStore.FormatPercent(pct),
+                    FontSize = fontSize,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(28, 13, 49))
+                };
+                Grid.SetColumn(pctTb, 1);
+                lbl.Children.Add(pctTb);
+                row.Children.Add(lbl);
+
+                row.Children.Add(new ProgressBar
+                {
+                    Height = 3,
+                    Minimum = 0,
+                    Maximum = 100,
+                    Value = Math.Max(3, pct),
+                    Background = new SolidColorBrush(Color.FromRgb(241, 242, 248)),
+                    Foreground = new SolidColorBrush(isH ? Color.FromRgb(217, 119, 6) : Color.FromRgb(96, 65, 147)),
+                    BorderThickness = new Thickness(0),
+                    Margin = new Thickness(0, 3.5, 0, 0)
+                });
+                target.Children.Add(row);
+            }
+        }
+
         void RenderOverviewInsights(List<ConversationInfo> activeChats, GuardConfig cfg)
         {
             // 1. Distinct Per-Chat Callout Cards (ONLY for recent 24h active chats burning excessive quota)
@@ -6488,106 +6597,15 @@ namespace QuotaGuard
                     currentWeekChats.Add(c);
             }
 
-            // 4. Model Breakdown (selectable: today / current week / current Jalali month)
+            // 4. Model Breakdown (unified filter & renderer: today / current week / last 30 days)
             var modelPalette = ThemeEngine.Detect();
             if (modelRangeText != null)
             {
                 modelRangeText.Text = selectedModelRange == "today" ? "امروز ▾" : (selectedModelRange == "month" ? "ماه جاری ▾" : "هفته جاری ▾");
                 modelRangeText.Foreground = new SolidColorBrush(modelPalette.Accent);
             }
-            var modelSourceChats = new List<ConversationInfo>();
-            var persCal = new PersianCalendar();
-            int curJYear = persCal.GetYear(DateTime.Now);
-            int curJMonth = persCal.GetMonth(DateTime.Now);
-            DateTime localToday = DateTime.Now.Date;
-            if (selectedModelRange == "today")
-            {
-                foreach (var c in activeChats)
-                    if (c.UpdatedAt.ToLocalTime().Date == localToday)
-                        modelSourceChats.Add(c);
-            }
-            else if (selectedModelRange == "month")
-            {
-                DateTime monthCutoff = localToday.AddDays(-29);
-                foreach (var c in activeChats)
-                {
-                    if (c.UpdatedAt.ToLocalTime().Date >= monthCutoff)
-                        modelSourceChats.Add(c);
-                }
-            }
-            else
-            {
-                modelSourceChats = currentWeekChats;
-            }
-
-            modelBreakdownList.Children.Clear();
-            var modelWeights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            var modelHeavy = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            long totalWeight = 0;
-            foreach (var c in modelSourceChats)
-            {
-                string m = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
-                long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
-                if (!modelWeights.ContainsKey(m)) modelWeights[m] = 0;
-                modelWeights[m] += w;
-                if (c.IsHeavy) modelHeavy[m] = true;
-                totalWeight += w;
-            }
-            if (modelWeights.Count == 0)
-            {
-                modelBreakdownList.Children.Add(new TextBlock { Text = "داده‌ای ثبت نشده", FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)) });
-            }
-            else
-            {
-                var sorted = new List<KeyValuePair<string, long>>(modelWeights);
-                sorted.Sort((a, b) => b.Value.CompareTo(a.Value));
-                int take = Math.Min(4, sorted.Count);
-                for (int i = 0; i < take; i++)
-                {
-                    var kv = sorted[i];
-                    double pct = totalWeight > 0 ? (kv.Value * 100.0 / totalWeight) : 0;
-                    bool isH = modelHeavy.ContainsKey(kv.Key) && modelHeavy[kv.Key];
-
-                    var row = new StackPanel { Margin = new Thickness(0, i == 0 ? 0 : 7, 0, 0) };
-                    var lbl = new Grid();
-                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                    var nameTb = new TextBlock
-                    {
-                        Text = kv.Key + (isH ? " (سنگین)" : ""),
-                        FontSize = 11.5,
-                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(146, 64, 14) : Color.FromRgb(74, 71, 92)),
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    };
-                    Grid.SetColumn(nameTb, 0);
-                    lbl.Children.Add(nameTb);
-
-                    var pctTb = new TextBlock
-                    {
-                        Text = DataStore.FormatPercent(pct),
-                        FontSize = 11.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(Color.FromRgb(28, 13, 49))
-                    };
-                    Grid.SetColumn(pctTb, 1);
-                    lbl.Children.Add(pctTb);
-                    row.Children.Add(lbl);
-
-                    row.Children.Add(new ProgressBar
-                    {
-                        Height = 3,
-                        Minimum = 0,
-                        Maximum = 100,
-                        Value = Math.Max(3, pct),
-                        Background = new SolidColorBrush(Color.FromRgb(241, 242, 248)),
-                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(217, 119, 6) : Color.FromRgb(96, 65, 147)),
-                        BorderThickness = new Thickness(0),
-                        Margin = new Thickness(0, 4, 0, 0)
-                    });
-                    modelBreakdownList.Children.Add(row);
-                }
-            }
+            var modelSourceChats = FilterChatsByModelRange(activeChats, selectedModelRange);
+            PopulateModelBreakdownPanel(modelBreakdownList, modelSourceChats, 11.5, 7);
 
             // 5. Minimal Matte Gemini Notifications Card (strictly TODAY + active within last 30 minutes)
             burnDriversList.Children.Clear();
@@ -6850,13 +6868,15 @@ namespace QuotaGuard
             }
 
             // Right card (col 0 in RTL): User's burn chart matching main dashboard rules
+            const double miniCardMinH = 166.0;
             var chartCard = new Border
             {
                 Background = Brushes.White,
                 BorderBrush = new SolidColorBrush(Color.FromRgb(236, 238, 245)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(12, 10, 12, 10)
+                Padding = new Thickness(12, 10, 12, 10),
+                MinHeight = miniCardMinH
             };
             var chartStack = new StackPanel();
             var chartHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -7171,7 +7191,8 @@ namespace QuotaGuard
                 BorderBrush = new SolidColorBrush(Color.FromRgb(236, 238, 245)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(12, 10, 12, 10)
+                Padding = new Thickness(12, 10, 12, 10),
+                MinHeight = miniCardMinH
             };
             var mStack = new StackPanel();
             var mHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -7272,98 +7293,12 @@ namespace QuotaGuard
             mHeader.Children.Add(mPillWrap);
             mStack.Children.Add(mHeader);
 
-            // Filter userChats by selected model range (exact same rules as main dashboard)
-            DateTime nowLocal = DateTime.Now;
-            DateTime todayLocal = nowLocal.Date;
-            int daysSinceSat = ((int)nowLocal.DayOfWeek - (int)DayOfWeek.Saturday + 7) % 7;
-            DateTime weekStart = todayLocal.AddDays(-daysSinceSat);
-            var persCal = new PersianCalendar();
-            int curJY = persCal.GetYear(nowLocal);
-            int curJM = persCal.GetMonth(nowLocal);
-
-            // For self, use full local active conversations so counts match main dashboard 100%
+            // Filter & render using the exact same shared helpers as the main user dashboard
             List<ConversationInfo> modelPool = isSelf ? DataStore.LoadLocalConversations(cfg) : userChats;
-            var filteredModelChats = new List<ConversationInfo>();
-            foreach (var c in modelPool)
-            {
-                if (c.MutedChat) continue;
-                var ld = c.UpdatedAt.ToLocalTime().DateTime;
-                if (uModelRange == "today")
-                {
-                    if (ld.Date == todayLocal) filteredModelChats.Add(c);
-                }
-                else if (uModelRange == "month")
-                {
-                    if (ld.Date >= todayLocal.AddDays(-29)) filteredModelChats.Add(c);
-                }
-                else
-                {
-                    if (ld.Date >= weekStart) filteredModelChats.Add(c);
-                }
-            }
-
-            var mWeights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            var mHeavy = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            long totalW = 0;
-            foreach (var c in filteredModelChats)
-            {
-                string mn = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
-                long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
-                if (!mWeights.ContainsKey(mn)) mWeights[mn] = 0;
-                mWeights[mn] += w;
-                if (c.IsHeavy) mHeavy[mn] = true;
-                totalW += w;
-            }
-            if (mWeights.Count == 0)
-            {
-                mStack.Children.Add(new TextBlock { Text = "داده‌ای ثبت نشده", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)) });
-            }
-            else
-            {
-                var mSorted = new List<KeyValuePair<string, long>>(mWeights);
-                mSorted.Sort((a, b) => b.Value.CompareTo(a.Value));
-                int take = Math.Min(4, mSorted.Count);
-                for (int i = 0; i < take; i++)
-                {
-                    var kv = mSorted[i];
-                    double pct = totalW > 0 ? (kv.Value * 100.0 / totalW) : 0;
-                    bool isH = mHeavy.ContainsKey(kv.Key) && mHeavy[kv.Key];
-
-                    var row = new StackPanel { Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 0) };
-                    var lbl = new Grid();
-                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    lbl.Children.Add(new TextBlock
-                    {
-                        Text = kv.Key + (isH ? " (سنگین)" : ""),
-                        FontSize = 10.5,
-                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(146, 64, 14) : Color.FromRgb(74, 71, 92)),
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    });
-                    var pctTb = new TextBlock
-                    {
-                        Text = DataStore.FormatPercent(pct),
-                        FontSize = 10.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(Color.FromRgb(28, 13, 49))
-                    };
-                    Grid.SetColumn(pctTb, 1);
-                    lbl.Children.Add(pctTb);
-                    row.Children.Add(lbl);
-                    row.Children.Add(new ProgressBar
-                    {
-                        Height = 3,
-                        Minimum = 0,
-                        Maximum = 100,
-                        Value = Math.Max(3, pct),
-                        Background = new SolidColorBrush(Color.FromRgb(241, 242, 248)),
-                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(217, 119, 6) : Color.FromRgb(96, 65, 147)),
-                        BorderThickness = new Thickness(0),
-                        Margin = new Thickness(0, 3, 0, 0)
-                    });
-                    mStack.Children.Add(row);
-                }
-            }
+            var filteredModelChats = FilterChatsByModelRange(modelPool, uModelRange);
+            var mRowsHost = new StackPanel();
+            PopulateModelBreakdownPanel(mRowsHost, filteredModelChats, 10.5, 6);
+            mStack.Children.Add(mRowsHost);
             modelCard.Child = mStack;
             Grid.SetColumn(modelCard, 2);
             grid.Children.Add(modelCard);
