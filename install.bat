@@ -39,7 +39,6 @@ if errorlevel 1 goto replacefail
 
 copy /Y "%SRC%\plugin.json" "%DEST%\plugin.json" >nul
 copy /Y "%SRC%\hooks.json" "%DEST%\hooks.json" >nul
-if exist "%SRC%\quota-guard.ps1" copy /Y "%SRC%\quota-guard.ps1" "%DEST%\quota-guard.ps1" >nul
 if exist "%~dp0google-apps-script\Code.gs" copy /Y "%~dp0google-apps-script\Code.gs" "%DEST%\Code.gs" >nul
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) 'Quota Guard.lnk')); $s.TargetPath='%DEST%\QuotaGuard.exe'; $s.WorkingDirectory='%DEST%'; $s.WindowStyle=7; $s.Description='Quota Guard'; $s.Save(); $d=$ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Quota Guard.lnk')); $d.TargetPath='%DEST%\QuotaGuard.exe'; $d.Arguments='--show'; $d.WorkingDirectory='%DEST%'; $d.Description='Quota Guard Dashboard'; $d.Save()"

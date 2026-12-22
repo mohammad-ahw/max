@@ -2,16 +2,25 @@
 // این کد را در script.google.com قرار دهید و به صورت Web App (دسترسی: Anyone) منتشر کنید.
 
 var DATA_FILE_NAME = 'quota-guard-team-data.json';
-// اختیاری: اگر این کلید را پر کنید، فقط ادمینی که همین کلید را در تنظیمات اپ وارد کرده می‌تواند گزارش تیم (doGet) را بخواند.
+// کلید ادمین: در نسخه دیپلوی‌شده روی Google Apps Script یک کلید قوی اینجا قرار دهید تا فقط ادمین بتواند گزارش تیم (doGet) و اکشن‌های ادمین (doPost) را اجرا کند.
 var ADMIN_KEY = '';
 var MAX_CONVERSATION_DAYS = 30;
 var MAX_CONVERSATIONS = 300;
 
 function getOrCreateDataFile_() {
   var files = DriveApp.getFilesByName(DATA_FILE_NAME);
-  if (files.hasNext()) {
-    return files.next();
+  var best = null;
+  var bestTs = -1;
+  while (files.hasNext()) {
+    var f = files.next();
+    var ts = 0;
+    try { ts = f.getLastUpdated().getTime(); } catch (err) { ts = 0; }
+    if (!best || ts >= bestTs) {
+      best = f;
+      bestTs = ts;
+    }
   }
+  if (best) return best;
   var initial = { users: {}, conversations: {}, alerts: [] };
   return DriveApp.createFile(DATA_FILE_NAME, JSON.stringify(initial), MimeType.PLAIN_TEXT);
 }
@@ -22,15 +31,14 @@ function readStore_() {
   if (!text || text.trim() === '') {
     return { users: {}, conversations: {}, alerts: [] };
   }
-  try {
-    var data = JSON.parse(text);
-    if (!data.users) data.users = {};
-    if (!data.conversations) data.conversations = {};
-    if (!data.alerts) data.alerts = [];
-    return data;
-  } catch (err) {
-    return { users: {}, conversations: {}, alerts: [] };
+  var data = JSON.parse(text);
+  if (!data || typeof data !== 'object') {
+    throw new Error('Corrupted store JSON: root is not an object');
   }
+  if (!data.users) data.users = {};
+  if (!data.conversations) data.conversations = {};
+  if (!data.alerts) data.alerts = [];
+  return data;
 }
 
 function writeStore_(data) {
@@ -81,6 +89,12 @@ function doPost(e) {
           var remList = Array.isArray(store.users[targetKey].removedEmails) ? store.users[targetKey].removedEmails : [];
           if (remList.indexOf(remEmail) === -1) remList.push(remEmail);
           store.users[targetKey].removedEmails = remList;
+          for (var rck in store.conversations) {
+            var rc = store.conversations[rck];
+            if (rc && rc.userKey === targetKey && (rc.accountEmail || '').toString().trim().toLowerCase() === remEmail) {
+              rc.accountEmail = '';
+            }
+          }
         }
       }
       writeStore_(store);
@@ -110,6 +124,13 @@ function doPost(e) {
     u.machineId = machineId;
     u.lastSeen = payload.updatedAt || nowIso;
     if (payload.model) u.lastModel = payload.model;
+    if (payload.dailyUsage && typeof payload.dailyUsage === 'object') {
+      u.dailyUsage = payload.dailyUsage;
+    }
+    if (payload.todayHourly && typeof payload.todayHourly === 'object') {
+      u.todayHourly = payload.todayHourly;
+      u.todayHourlyDate = (payload.todayHourlyDate || '').toString().trim();
+    }
 
     // Handle email added notification from client
     if (payload.type === 'email_added') {
@@ -225,7 +246,29 @@ function doPost(e) {
       };
     }
 
-    // Recompute user totals from their conversations
+    // پاکسازی خودکار مکالمات قدیمی‌تر از ۳۰ روز و محدود کردن سقف رکوردها قبل از محاسبه جمع‌ها
+    var cutoffMs = Date.now() - (MAX_CONVERSATION_DAYS * 24 * 60 * 60 * 1000);
+    var convKeys = Object.keys(store.conversations);
+    if (convKeys.length > 0) {
+      var kept = [];
+      for (var j = 0; j < convKeys.length; j++) {
+        var item = store.conversations[convKeys[j]];
+        var ts = item && item.updatedAt ? Date.parse(item.updatedAt) : 0;
+        if (!ts || ts >= cutoffMs) {
+          kept.push({ k: convKeys[j], ts: ts || 0 });
+        } else {
+          delete store.conversations[convKeys[j]];
+        }
+      }
+      if (kept.length > MAX_CONVERSATIONS) {
+        kept.sort(function (a, b) { return b.ts - a.ts; });
+        for (var m = MAX_CONVERSATIONS; m < kept.length; m++) {
+          delete store.conversations[kept[m].k];
+        }
+      }
+    }
+
+    // Recompute user totals from their remaining conversations
     var sumTokens = 0;
     var sumHeavyTokens = 0;
     var sumSteps = 0;
@@ -279,28 +322,6 @@ function doPost(e) {
       });
       if (store.alerts.length > 150) {
         store.alerts = store.alerts.slice(0, 150);
-      }
-    }
-
-    // پاکسازی خودکار مکالمات قدیمی‌تر از ۳۰ روز و محدود کردن سقف رکوردها
-    var cutoffMs = Date.now() - (MAX_CONVERSATION_DAYS * 24 * 60 * 60 * 1000);
-    var convKeys = Object.keys(store.conversations);
-    if (convKeys.length > 0) {
-      var kept = [];
-      for (var j = 0; j < convKeys.length; j++) {
-        var item = store.conversations[convKeys[j]];
-        var ts = item && item.updatedAt ? Date.parse(item.updatedAt) : 0;
-        if (!ts || ts >= cutoffMs) {
-          kept.push({ k: convKeys[j], ts: ts || 0 });
-        } else {
-          delete store.conversations[convKeys[j]];
-        }
-      }
-      if (kept.length > MAX_CONVERSATIONS) {
-        kept.sort(function (a, b) { return b.ts - a.ts; });
-        for (var m = MAX_CONVERSATIONS; m < kept.length; m++) {
-          delete store.conversations[kept[m].k];
-        }
       }
     }
 

@@ -421,14 +421,30 @@
               </StackPanel>
             </Grid>
 
-            <!-- Chart Header + Live Hover Readout -->
+            <!-- Chart Header + Inline Selectable Range + Live Hover Readout -->
             <Grid Grid.Row="1" Margin="0,0,0,6">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
-              <TextBlock Text="روند هفته" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" VerticalAlignment="Center"/>
-              <TextBlock Name="ChartHoverReadout" Grid.Column="1" Text="" FontSize="11.5" FontWeight="SemiBold" Foreground="#64617A" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="روند " FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" VerticalAlignment="Center"/>
+                <Border Name="ChartMorePill" CornerRadius="6" Padding="5,1"
+                        Background="Transparent" BorderThickness="0" Cursor="Hand" VerticalAlignment="Center">
+                  <TextBlock Name="ChartMoreText" Text="هفته ▾" FontSize="11.5" FontWeight="Bold" Foreground="#421E75" VerticalAlignment="Center"/>
+                </Border>
+              </StackPanel>
+              <Popup Name="ChartMorePopup" PlacementTarget="{Binding ElementName=ChartMorePill}" Placement="Bottom"
+                     StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="4">
+                <Border Name="ChartMorePopupCard" CornerRadius="11" BorderThickness="1" Padding="4" MinWidth="112"
+                        Background="#FFFFFF" BorderBrush="#E6E4F0">
+                  <Border.Effect>
+                    <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.14" Color="#1C0D31"/>
+                  </Border.Effect>
+                  <StackPanel Name="ChartMoreOptionsPanel"/>
+                </Border>
+              </Popup>
+              <TextBlock Name="ChartHoverReadout" Grid.Column="1" Text="" FontSize="11.5" FontWeight="SemiBold" Foreground="#64617A" VerticalAlignment="Center" HorizontalAlignment="Left"/>
             </Grid>
 
             <!-- Interactive 7-Day Bar Chart -->
@@ -467,7 +483,20 @@
                       <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" Text="مدل‌ها" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A475C" VerticalAlignment="Center"/>
-                    <TextBlock Grid.Column="1" Text="هفته جاری" FontSize="10" Foreground="#8A87A0" VerticalAlignment="Center"/>
+                    <Border Name="ModelRangePill" Grid.Column="1" CornerRadius="6" Padding="5,1"
+                            Background="Transparent" BorderThickness="0" Cursor="Hand" VerticalAlignment="Center">
+                      <TextBlock Name="ModelRangeText" Text="هفته جاری ▾" FontSize="10" FontWeight="SemiBold" Foreground="#421E75" VerticalAlignment="Center"/>
+                    </Border>
+                    <Popup Name="ModelRangePopup" PlacementTarget="{Binding ElementName=ModelRangePill}" Placement="Bottom"
+                           StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade" VerticalOffset="4">
+                      <Border Name="ModelRangePopupCard" CornerRadius="11" BorderThickness="1" Padding="4" MinWidth="104"
+                              Background="#FFFFFF" BorderBrush="#E6E4F0">
+                        <Border.Effect>
+                          <DropShadowEffect BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.14" Color="#1C0D31"/>
+                        </Border.Effect>
+                        <StackPanel Name="ModelRangeOptionsPanel"/>
+                      </Border>
+                    </Popup>
                   </Grid>
                   <StackPanel Name="ModelBreakdownList"/>
                 </StackPanel>
@@ -476,16 +505,119 @@
               <!-- Minimal Matte Gemini Notifications Card -->
               <Border Grid.Column="2" CornerRadius="18" ClipToBounds="True" MinHeight="148">
                 <Border.Background>
-                  <LinearGradientBrush StartPoint="0.05,0" EndPoint="0.95,1">
+                  <LinearGradientBrush x:Name="NotifCardBgBrush" StartPoint="0.05,0" EndPoint="0.95,1">
                     <GradientStop Color="#16325C" Offset="0"/>
                     <GradientStop Color="#1D4074" Offset="0.52"/>
                     <GradientStop Color="#27569A" Offset="1"/>
                   </LinearGradientBrush>
                 </Border.Background>
+                <Border.Triggers>
+                  <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                    <BeginStoryboard>
+                      <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                        <PointAnimation Storyboard.TargetName="NotifCardBgBrush" Storyboard.TargetProperty="StartPoint"
+                                        From="0.02,0.0" To="0.28,0.16" Duration="0:0:9">
+                          <PointAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></PointAnimation.EasingFunction>
+                        </PointAnimation>
+                        <PointAnimation Storyboard.TargetName="NotifCardBgBrush" Storyboard.TargetProperty="EndPoint"
+                                        From="0.98,1.0" To="0.72,0.84" Duration="0:0:9">
+                          <PointAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></PointAnimation.EasingFunction>
+                        </PointAnimation>
+                      </Storyboard>
+                    </BeginStoryboard>
+                  </EventTrigger>
+                </Border.Triggers>
                 <Border.Effect>
                   <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.10" Color="#0F2547"/>
                 </Border.Effect>
                 <Grid>
+                  <!-- Soft layered waves (blended toward previous soft-blurred look with slightly clearer presence) -->
+                  <Canvas IsHitTestVisible="False" ClipToBounds="True">
+                    <!-- Back wave (slowest, 18s) -->
+                    <Path Width="1080" Height="170" Canvas.Left="0" Canvas.Bottom="-20"
+                          Data="M 0,58 C 90,28 180,28 180,58 C 270,88 360,88 360,58 C 450,28 540,28 540,58 C 630,88 720,88 720,58 C 810,28 900,28 900,58 C 990,88 1080,88 1080,58 L 1080,170 L 0,170 Z">
+                      <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                          <GradientStop Color="#204E89D4" Offset="0"/>
+                          <GradientStop Color="#102C5A9E" Offset="0.6"/>
+                          <GradientStop Color="#0016325C" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Path.Fill>
+                      <Path.Effect>
+                        <BlurEffect Radius="16"/>
+                      </Path.Effect>
+                      <Path.RenderTransform>
+                        <TranslateTransform x:Name="NotifWave1Shift" X="0" Y="0"/>
+                      </Path.RenderTransform>
+                      <Path.Triggers>
+                        <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                          <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever">
+                              <DoubleAnimation Storyboard.TargetName="NotifWave1Shift" Storyboard.TargetProperty="X"
+                                               From="0" To="-360" Duration="0:0:18"/>
+                            </Storyboard>
+                          </BeginStoryboard>
+                        </EventTrigger>
+                      </Path.Triggers>
+                    </Path>
+
+                    <!-- Middle wave (13s, opposite gentle flow) -->
+                    <Path Width="1080" Height="152" Canvas.Left="-120" Canvas.Bottom="-22"
+                          Data="M 0,52 C 90,24 180,24 180,52 C 270,80 360,80 360,52 C 450,24 540,24 540,52 C 630,80 720,80 720,52 C 810,24 900,24 900,52 C 990,80 1080,80 1080,52 L 1080,152 L 0,152 Z">
+                      <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                          <GradientStop Color="#1C6078C8" Offset="0"/>
+                          <GradientStop Color="#0E335E9E" Offset="0.6"/>
+                          <GradientStop Color="#0016325C" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Path.Fill>
+                      <Path.Effect>
+                        <BlurEffect Radius="13"/>
+                      </Path.Effect>
+                      <Path.RenderTransform>
+                        <TranslateTransform x:Name="NotifWave2Shift" X="0" Y="0"/>
+                      </Path.RenderTransform>
+                      <Path.Triggers>
+                        <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                          <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever">
+                              <DoubleAnimation Storyboard.TargetName="NotifWave2Shift" Storyboard.TargetProperty="X"
+                                               From="-360" To="0" Duration="0:0:13"/>
+                            </Storyboard>
+                          </BeginStoryboard>
+                        </EventTrigger>
+                      </Path.Triggers>
+                    </Path>
+
+                    <!-- Front wave (9.5s) -->
+                    <Path Width="1080" Height="130" Canvas.Left="-60" Canvas.Bottom="-24"
+                          Data="M 0,46 C 90,20 180,20 180,46 C 270,72 360,72 360,46 C 450,20 540,20 540,46 C 630,72 720,72 720,46 C 810,20 900,20 900,46 C 990,72 1080,72 1080,46 L 1080,130 L 0,130 Z">
+                      <Path.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                          <GradientStop Color="#225C96DC" Offset="0"/>
+                          <GradientStop Color="#0E2E5D9C" Offset="0.6"/>
+                          <GradientStop Color="#0016325C" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Path.Fill>
+                      <Path.Effect>
+                        <BlurEffect Radius="10"/>
+                      </Path.Effect>
+                      <Path.RenderTransform>
+                        <TranslateTransform x:Name="NotifWave3Shift" X="0" Y="0"/>
+                      </Path.RenderTransform>
+                      <Path.Triggers>
+                        <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                          <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever">
+                              <DoubleAnimation Storyboard.TargetName="NotifWave3Shift" Storyboard.TargetProperty="X"
+                                               From="0" To="-360" Duration="0:0:9.5"/>
+                            </Storyboard>
+                          </BeginStoryboard>
+                        </EventTrigger>
+                      </Path.Triggers>
+                    </Path>
+                  </Canvas>
+
                   <!-- Ultra-subtle architectural hairline frame -->
                   <Border BorderBrush="#1CFFFFFF" BorderThickness="1,0,0,0" Margin="16,0,0,0" IsHitTestVisible="False"/>
                   <Border BorderBrush="#1CFFFFFF" BorderThickness="0,0,0,1" Margin="0,0,0,14" IsHitTestVisible="False"/>
@@ -818,6 +950,21 @@
               </StackPanel>
             </Border>
           </Grid>
+
+          <!-- All-Users Burn Comparison Chart (Admin) -->
+          <Border Name="AdminCompareCard" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="14" Padding="16,14" Margin="0,0,0,14" Visibility="Collapsed">
+            <StackPanel>
+              <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="مقایسه مصرف کاربران" FontSize="12.5" FontWeight="Bold" Foreground="#1C0D31" VerticalAlignment="Center"/>
+                <TextBlock Name="AdminCompareTotal" Grid.Column="1" Text="" FontSize="11" Foreground="#8A87A0" VerticalAlignment="Center"/>
+              </Grid>
+              <StackPanel Name="AdminCompareList"/>
+            </StackPanel>
+          </Border>
 
           <!-- Shared Account 5-Hour & Working-Week Quota Report (Admin) -->
           <Border Name="AdminAccountsCard" Background="White" BorderBrush="#E6E8F2" BorderThickness="1" CornerRadius="14" Padding="16,14" Margin="0,0,0,14" Visibility="Collapsed">

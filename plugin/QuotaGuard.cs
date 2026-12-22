@@ -88,7 +88,8 @@ namespace QuotaGuard
         public string machineId = Environment.MachineName;
         public string workEmail = "";
         public string adminAccountsFilter = "";
-        public string syncUrl = "";
+        public const string DefaultSyncUrl = "https://script.google.com/macros/s/AKfycbyTzsysg3NkbrQWu6wRePv_t5-TfuVPIoRi6jFVUIIc1_zXiBXok54AlOQoh74BWzZitg/exec";
+        public string syncUrl = DefaultSyncUrl;
         public bool adminUnlocked = false;
         public bool adminNotifyOthers = false;
         public string adminKey = "";
@@ -195,6 +196,9 @@ namespace QuotaGuard
         public int SubagentCount;
         public double SharePercent;
         public string LastModel;
+        public Dictionary<string, long> DailyUsage = new Dictionary<string, long>(StringComparer.Ordinal);
+        public Dictionary<int, long> TodayHourly = new Dictionary<int, long>();
+        public string TodayHourlyDate = "";
         public DateTimeOffset LastSeen;
         public bool Uninstalled;
         public bool UninstallDismissed;
@@ -242,25 +246,45 @@ namespace QuotaGuard
             }
         }
 
+        static bool LooksCorruptedTitle(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return true;
+            int qCount = 0;
+            int meaningful = 0;
+            foreach (char ch in s)
+            {
+                if (ch == '?' || ch == '\uFFFD') qCount++;
+                else if (char.IsLetterOrDigit(ch)) meaningful++;
+            }
+            return qCount > 0 && meaningful == 0;
+        }
+
         public static string ResolveChatTitle(string conversationId, string existing)
         {
-            if (!string.IsNullOrWhiteSpace(existing)) return existing.Trim();
-            if (string.IsNullOrWhiteSpace(conversationId)) return "";
-            try
+            string trimmed = (existing ?? "").Trim();
+            bool existingCorrupt = LooksCorruptedTitle(trimmed);
+            if (!existingCorrupt && !string.IsNullOrWhiteSpace(trimmed)) return trimmed;
+            if (!string.IsNullOrWhiteSpace(conversationId))
             {
-                string ann = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    ".gemini", "antigravity", "annotations", conversationId + ".pbtxt");
-                if (File.Exists(ann))
+                try
                 {
-                    string raw = File.ReadAllText(ann, Utf8NoBom);
-                    var m = System.Text.RegularExpressions.Regex.Match(raw, "title:\"((?:\\\\.|[^\"\\\\])*)\"");
-                    if (m.Success)
-                        return m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
+                    string ann = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        ".gemini", "antigravity", "annotations", conversationId + ".pbtxt");
+                    if (File.Exists(ann))
+                    {
+                        string raw = File.ReadAllText(ann, Utf8NoBom);
+                        var m = System.Text.RegularExpressions.Regex.Match(raw, "title:\"((?:\\\\.|[^\"\\\\])*)\"");
+                        if (m.Success)
+                        {
+                            string recovered = m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
+                            if (!string.IsNullOrWhiteSpace(recovered)) return recovered;
+                        }
+                    }
                 }
+                catch { }
             }
-            catch { }
-            return "";
+            return existingCorrupt ? "" : trimmed;
         }
 
         public static string StateDir
@@ -307,7 +331,8 @@ namespace QuotaGuard
                         cfg.machineId = GetStr(dict, "machineId", cfg.machineId);
                         cfg.workEmail = GetStr(dict, "workEmail", cfg.workEmail);
                         cfg.adminAccountsFilter = GetStr(dict, "adminAccountsFilter", cfg.adminAccountsFilter);
-                        cfg.syncUrl = GetStr(dict, "syncUrl", cfg.syncUrl);
+                        string loadedSync = GetStr(dict, "syncUrl", cfg.syncUrl);
+                        cfg.syncUrl = string.IsNullOrWhiteSpace(loadedSync) ? GuardConfig.DefaultSyncUrl : loadedSync;
                         cfg.adminUnlocked = GetBool(dict, "adminUnlocked", cfg.adminUnlocked);
                         cfg.adminNotifyOthers = GetBool(dict, "adminNotifyOthers", cfg.adminNotifyOthers);
                         cfg.adminKey = GetStr(dict, "adminKey", cfg.adminKey);
@@ -617,10 +642,8 @@ namespace QuotaGuard
         {
             string entered = (input ?? "").Trim();
             if (entered.Length == 0) return false;
-            string expected = (cfg != null && !string.IsNullOrWhiteSpace(cfg.adminKey))
-                ? cfg.adminKey.Trim()
-                : "maks-admin";
-            return string.Equals(entered, expected, StringComparison.OrdinalIgnoreCase);
+            if (cfg == null || string.IsNullOrWhiteSpace(cfg.adminKey)) return false;
+            return string.Equals(entered, cfg.adminKey.Trim(), StringComparison.Ordinal);
         }
 
         static readonly PersianCalendar Jalali = new PersianCalendar();
@@ -805,6 +828,39 @@ namespace QuotaGuard
             return key.Trim();
         }
 
+        public static Dictionary<int, long> LoadTodayHourlyBurnMap()
+        {
+            var map = new Dictionary<int, long>();
+            try
+            {
+                string p = System.IO.Path.Combine(StateDir, "daily_usage.json");
+                if (!File.Exists(p)) return map;
+                var root = TryParseJson(File.ReadAllText(p, Utf8NoBom));
+                if (root == null) return map;
+                string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                object rawEntry;
+                if (!root.TryGetValue(todayKey, out rawEntry)) return map;
+                var entry = rawEntry as Dictionary<string, object>;
+                if (entry == null) return map;
+                object rawH;
+                if (!entry.TryGetValue("hourly", out rawH)) return map;
+                var hMap = rawH as Dictionary<string, object>;
+                if (hMap == null) return map;
+                foreach (var kv in hMap)
+                {
+                    int hr;
+                    if (int.TryParse(kv.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out hr) && hr >= 0 && hr <= 23)
+                    {
+                        long val;
+                        if (long.TryParse(Convert.ToString(kv.Value, CultureInfo.InvariantCulture), out val) && val > 0)
+                            map[hr] = val;
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
         public static Dictionary<string, long> LoadDailyBurnMap()
         {
             var map = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -965,6 +1021,29 @@ namespace QuotaGuard
                         Uninstalled = GetBool(ud, "uninstalled", false),
                         UninstallDismissed = GetBool(ud, "uninstallDismissed", false)
                     };
+                    object duObj;
+                    if (ud.TryGetValue("dailyUsage", out duObj) && duObj is Dictionary<string, object>)
+                    {
+                        foreach (var dkv in (Dictionary<string, object>)duObj)
+                        {
+                            long dv;
+                            if (long.TryParse(Convert.ToString(dkv.Value, CultureInfo.InvariantCulture), out dv) && dv > 0)
+                                u.DailyUsage[dkv.Key] = dv;
+                        }
+                    }
+                    u.TodayHourlyDate = GetStr(ud, "todayHourlyDate", "");
+                    object thObj;
+                    if (ud.TryGetValue("todayHourly", out thObj) && thObj is Dictionary<string, object>)
+                    {
+                        foreach (var hkv in (Dictionary<string, object>)thObj)
+                        {
+                            int hr;
+                            long hv;
+                            if (int.TryParse(hkv.Key, NumberStyles.Integer, CultureInfo.InvariantCulture, out hr) && hr >= 0 && hr <= 23 &&
+                                long.TryParse(Convert.ToString(hkv.Value, CultureInfo.InvariantCulture), out hv) && hv > 0)
+                                u.TodayHourly[hr] = hv;
+                        }
+                    }
                     DateTimeOffset ua;
                     if (DateTimeOffset.TryParse(GetStr(ud, "uninstalledAt", ""), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out ua))
                         u.UninstalledAt = ua;
@@ -1162,6 +1241,16 @@ namespace QuotaGuard
                     d["machineId"] = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
                     d["accountEmail"] = payloadEmail;
                     d["updatedAt"] = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                    var dailyMap = DataStore.LoadDailyBurnMap();
+                    if (dailyMap.Count > 0) d["dailyUsage"] = dailyMap;
+                    var hourlyMap = DataStore.LoadTodayHourlyBurnMap();
+                    if (hourlyMap.Count > 0)
+                    {
+                        var hStr = new Dictionary<string, long>(StringComparer.Ordinal);
+                        foreach (var hkv in hourlyMap) hStr[hkv.Key.ToString("00", CultureInfo.InvariantCulture)] = hkv.Value;
+                        d["todayHourly"] = hStr;
+                        d["todayHourlyDate"] = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    }
                     string body = DataStore.Serialize(d);
 
                     var req = (HttpWebRequest)WebRequest.Create(cfg.syncUrl.Trim());
@@ -1252,6 +1341,48 @@ namespace QuotaGuard
                 catch (Exception ex)
                 {
                     if (onDone != null) onDone(false, ex.Message);
+                }
+            });
+        }
+
+        public static void VerifyAdminKeyWithServerAsync(string candidateKey, Action<bool, string> onDone)
+        {
+            var cfg = DataStore.LoadConfig();
+            string cleanKey = (candidateKey ?? "").Trim();
+            string url = !string.IsNullOrWhiteSpace(cfg.syncUrl) ? cfg.syncUrl.Trim() : GuardConfig.DefaultSyncUrl;
+            if (string.IsNullOrWhiteSpace(url) || cleanKey.Length == 0)
+            {
+                if (onDone != null) onDone(false, "کلید ادمین یا لینک سرور معتبر نیست.");
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string sep = url.Contains("?") ? "&" : "?";
+                    string query = url + sep + "action=summary&key=" + Uri.EscapeDataString(cleanKey);
+                    var req = (HttpWebRequest)WebRequest.Create(query);
+                    req.Method = "GET";
+                    req.Timeout = 12000;
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        string text = sr.ReadToEnd();
+                        var parsed = DataStore.ParseTeamSummary(text);
+                        if (parsed != null)
+                        {
+                            DataStore.SaveTeamCache(text);
+                            if (onDone != null) onDone(true, null);
+                        }
+                        else
+                        {
+                            if (onDone != null) onDone(false, "کلید ادمین نادرست است.");
+                        }
+                    }
+                }
+                catch
+                {
+                    if (onDone != null) onDone(false, "خطا در ارتباط با سرور برای بررسی کلید.");
                 }
             });
         }
@@ -1401,7 +1532,7 @@ namespace QuotaGuard
                 });
             };
             checkForUpdate();
-            var updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+            var updatePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
             updatePollTimer.Tick += delegate { checkForUpdate(); };
             updatePollTimer.Start();
         }
@@ -4032,6 +4163,23 @@ namespace QuotaGuard
         readonly Button btnAiAgy;
         readonly Button btnAiClaude;
         string selectedAiFilter = "all";
+        readonly TextBlock chartTitleText;
+        readonly Border chartMorePill;
+        readonly TextBlock chartMoreText;
+        readonly System.Windows.Controls.Primitives.Popup chartMorePopup;
+        readonly Border chartMorePopupCard;
+        readonly StackPanel chartMoreOptionsPanel;
+        int selectedChartDays = 7;
+        DateTime chartPopupClosedAt = DateTime.MinValue;
+        readonly Border modelRangePill;
+        readonly TextBlock modelRangeText;
+        readonly System.Windows.Controls.Primitives.Popup modelRangePopup;
+        readonly Border modelRangePopupCard;
+        readonly StackPanel modelRangeOptionsPanel;
+        string selectedModelRange = "week";
+        DateTime modelPopupClosedAt = DateTime.MinValue;
+        readonly Dictionary<string, int> adminUserChartDays = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> adminUserModelRange = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         readonly TextBlock claudeHookStatusText;
         readonly Button btnToggleClaudeHook;
@@ -4107,6 +4255,9 @@ namespace QuotaGuard
         readonly StackPanel modelBreakdownList;
         readonly StackPanel burnDriversList;
 
+        readonly Border adminCompareCard;
+        readonly TextBlock adminCompareTotal;
+        readonly StackPanel adminCompareList;
         readonly Border adminAccountsCard;
         readonly StackPanel adminAccountsList;
         readonly StackPanel adminUsersList;
@@ -4261,6 +4412,12 @@ namespace QuotaGuard
             dailyBudgetWrap = (StackPanel)root.FindName("DailyBudgetWrap");
             weeklyChartGrid = (Grid)root.FindName("WeeklyChartGrid");
             chartHoverReadout = (TextBlock)root.FindName("ChartHoverReadout");
+            chartTitleText = (TextBlock)root.FindName("ChartTitleText");
+            chartMorePill = (Border)root.FindName("ChartMorePill");
+            chartMoreText = (TextBlock)root.FindName("ChartMoreText");
+            chartMorePopup = (System.Windows.Controls.Primitives.Popup)root.FindName("ChartMorePopup");
+            chartMorePopupCard = (Border)root.FindName("ChartMorePopupCard");
+            chartMoreOptionsPanel = (StackPanel)root.FindName("ChartMoreOptionsPanel");
             rootGrid = root;
 
             adminKpiUsers = (TextBlock)root.FindName("AdminKpiUsers");
@@ -4275,8 +4432,16 @@ namespace QuotaGuard
             insightPeakDayValue = (TextBlock)root.FindName("InsightPeakDayValue");
             insightPeakDayMeta = (TextBlock)root.FindName("InsightPeakDayMeta");
             modelBreakdownList = (StackPanel)root.FindName("ModelBreakdownList");
+            modelRangePill = (Border)root.FindName("ModelRangePill");
+            modelRangeText = (TextBlock)root.FindName("ModelRangeText");
+            modelRangePopup = (System.Windows.Controls.Primitives.Popup)root.FindName("ModelRangePopup");
+            modelRangePopupCard = (Border)root.FindName("ModelRangePopupCard");
+            modelRangeOptionsPanel = (StackPanel)root.FindName("ModelRangeOptionsPanel");
             burnDriversList = (StackPanel)root.FindName("BurnDriversList");
 
+            adminCompareCard = (Border)root.FindName("AdminCompareCard");
+            adminCompareTotal = (TextBlock)root.FindName("AdminCompareTotal");
+            adminCompareList = (StackPanel)root.FindName("AdminCompareList");
             adminAccountsCard = (Border)root.FindName("AdminAccountsCard");
             adminAccountsList = (StackPanel)root.FindName("AdminAccountsList");
             adminUsersList = (StackPanel)root.FindName("AdminUsersList");
@@ -4335,6 +4500,66 @@ namespace QuotaGuard
             if (btnAiAll != null) btnAiAll.Click += delegate { selectedAiFilter = "all"; RefreshData(); };
             if (btnAiAgy != null) btnAiAgy.Click += delegate { selectedAiFilter = "antigravity"; RefreshData(); };
             if (btnAiClaude != null) btnAiClaude.Click += delegate { selectedAiFilter = "claude-code"; RefreshData(); };
+
+            if (chartMorePill != null && chartMorePopup != null)
+            {
+                chartMorePopup.Closed += delegate { chartPopupClosedAt = DateTime.UtcNow; };
+                chartMorePill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev) { ev.Handled = true; };
+                chartMorePill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs ev)
+                {
+                    ev.Handled = true;
+                    if (chartMorePopup.IsOpen)
+                    {
+                        chartMorePopup.IsOpen = false;
+                        return;
+                    }
+                    if ((DateTime.UtcNow - chartPopupClosedAt).TotalMilliseconds < 250) return;
+                    BuildChartMoreMenu(ThemeEngine.Detect());
+                    chartMorePopup.IsOpen = true;
+                };
+                chartMorePill.MouseEnter += delegate
+                {
+                    var p = ThemeEngine.Detect();
+                    chartMorePill.Background = new SolidColorBrush(p.AccentSoftBg);
+                    if (chartMoreText != null) chartMoreText.Foreground = new SolidColorBrush(p.Accent);
+                };
+                chartMorePill.MouseLeave += delegate
+                {
+                    var p = ThemeEngine.Detect();
+                    chartMorePill.Background = Brushes.Transparent;
+                    if (chartMoreText != null) chartMoreText.Foreground = new SolidColorBrush(p.Accent);
+                };
+            }
+
+            if (modelRangePill != null && modelRangePopup != null)
+            {
+                modelRangePopup.Closed += delegate { modelPopupClosedAt = DateTime.UtcNow; };
+                modelRangePill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev) { ev.Handled = true; };
+                modelRangePill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs ev)
+                {
+                    ev.Handled = true;
+                    if (modelRangePopup.IsOpen)
+                    {
+                        modelRangePopup.IsOpen = false;
+                        return;
+                    }
+                    if ((DateTime.UtcNow - modelPopupClosedAt).TotalMilliseconds < 250) return;
+                    BuildModelRangeMenu(ThemeEngine.Detect());
+                    modelRangePopup.IsOpen = true;
+                };
+                modelRangePill.MouseEnter += delegate
+                {
+                    var p = ThemeEngine.Detect();
+                    modelRangePill.Background = new SolidColorBrush(p.AccentSoftBg);
+                    if (modelRangeText != null) modelRangeText.Foreground = new SolidColorBrush(p.Accent);
+                };
+                modelRangePill.MouseLeave += delegate
+                {
+                    var p = ThemeEngine.Detect();
+                    modelRangePill.Background = Brushes.Transparent;
+                    if (modelRangeText != null) modelRangeText.Foreground = new SolidColorBrush(p.Accent);
+                };
+            }
 
             if (btnAddWorkEmail != null) btnAddWorkEmail.Click += delegate { AddWorkEmailFromInput(); };
             if (btnAddActiveWorkEmail != null) btnAddActiveWorkEmail.Click += delegate { AddActiveWorkEmail(); };
@@ -4658,7 +4883,14 @@ namespace QuotaGuard
         void TryAdminUnlock()
         {
             var cfg = DataStore.LoadConfig();
-            if (DataStore.VerifyAdminKey(txtAdminKey.Password, cfg))
+            string entered = (txtAdminKey.Password ?? "").Trim();
+            if (entered.Length == 0)
+            {
+                adminUnlockError.Text = "کلید ادمین را وارد کنید.";
+                txtAdminKey.Focus();
+                return;
+            }
+            if (DataStore.VerifyAdminKey(entered, cfg))
             {
                 cfg.adminUnlocked = true;
                 DataStore.SaveConfig(cfg);
@@ -4668,13 +4900,33 @@ namespace QuotaGuard
                 SwitchView("admin");
                 if (!string.IsNullOrWhiteSpace(cfg.syncUrl)) SyncWithCloud(true);
                 ShowFooterStatus("دسترسی ادمین فعال شد");
+                return;
             }
-            else
+            adminUnlockError.Text = "در حال بررسی کلید با سرور...";
+            CloudSync.VerifyAdminKeyWithServerAsync(entered, delegate(bool ok, string err)
             {
-                adminUnlockError.Text = "کلید ادمین نادرست است.";
-                txtAdminKey.Password = "";
-                txtAdminKey.Focus();
-            }
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (ok)
+                    {
+                        var latest = DataStore.LoadConfig();
+                        latest.adminKey = entered;
+                        latest.adminUnlocked = true;
+                        DataStore.SaveConfig(latest);
+                        adminUnlockOverlay.Visibility = Visibility.Collapsed;
+                        txtAdminKey.Password = "";
+                        RefreshData();
+                        SwitchView("admin");
+                        ShowFooterStatus("دسترسی ادمین فعال شد");
+                    }
+                    else
+                    {
+                        adminUnlockError.Text = !string.IsNullOrWhiteSpace(err) ? err : "کلید ادمین نادرست است.";
+                        txtAdminKey.Password = "";
+                        txtAdminKey.Focus();
+                    }
+                }));
+            });
         }
 
         void SwitchView(string view)
@@ -5006,8 +5258,10 @@ namespace QuotaGuard
 
             int active3dDays = 0;
             for (int i = 4; i < 7; i++) if (weekBurns[i] > 0) active3dDays++;
+            int activePrev4dDays = 0;
+            for (int i = 0; i < 4; i++) if (weekBurns[i] > 0) activePrev4dDays++;
             double avg3d = active3dDays > 0 ? (double)last3dSum / active3dDays : 0;
-            double prev4dAvg = prev4dSum > 0 ? (double)prev4dSum / 4.0 : 0;
+            double prev4dAvg = activePrev4dDays > 0 ? (double)prev4dSum / activePrev4dDays : 0;
             double heavy3dPct = recent3dTokens > 0 ? (recent3dHeavy * 100.0 / recent3dTokens) : 0;
             long todayBurn = weekBurns[6];
 
@@ -5153,8 +5407,44 @@ namespace QuotaGuard
                 ThemeEngine.ApplyToDashboardTree(rootGrid, detectedTheme);
             }
 
+            // Build filtered chart series: skip days below 4M tokens, collect up to selectedChartDays active days
+            const long minChartBurn = 4000000L;
+            var chartDayList = new List<DateTime>();
+            var chartBurnList = new List<long>();
+            var chartWorkList = new List<bool>();
+            for (int offset = 0; offset < 90 && chartDayList.Count < selectedChartDays; offset++)
+            {
+                DateTime cd = todayDate.AddDays(-offset);
+                string cdk = cd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                bool hasCj = selectedAiFilter == "all" && dailyJson.ContainsKey(cdk);
+                long cVal = hasCj ? dailyJson[cdk] : (chatDaySums.ContainsKey(cdk) ? chatDaySums[cdk] : 0);
+                if (cVal < minChartBurn) continue;
+                DayOfWeek cdow = cd.DayOfWeek;
+                bool cWork = (cdow == DayOfWeek.Saturday || cdow == DayOfWeek.Sunday || cdow == DayOfWeek.Monday || cdow == DayOfWeek.Tuesday || cdow == DayOfWeek.Wednesday);
+                chartDayList.Add(cd);
+                chartBurnList.Add(cVal);
+                chartWorkList.Add(cWork);
+            }
+            chartDayList.Reverse();
+            chartBurnList.Reverse();
+            chartWorkList.Reverse();
+
+            if (chartMorePill != null && chartMoreText != null)
+            {
+                chartMoreText.Text = selectedChartDays == 1 ? "امروز ▾" : (selectedChartDays == 7 ? "هفته ▾" : (DataStore.FormatNumber(selectedChartDays) + " روز ▾"));
+                chartMoreText.Foreground = new SolidColorBrush(detectedTheme.Accent);
+                chartMorePill.Background = Brushes.Transparent;
+            }
+
             RenderLiveChatsToday(activeUserChats, cfg, detectedTheme);
-            RenderWeeklyChart(weekDays, weekBurns, weekIsWork, baselineDaily, cfg.machineId, cfg.strictMode, detectedTheme);
+            if (selectedChartDays == 1)
+            {
+                RenderTodayHourlyChart(activeUserChats, cfg.machineId, cfg.strictMode, detectedTheme);
+            }
+            else
+            {
+                RenderWeeklyChart(chartDayList.ToArray(), chartBurnList.ToArray(), chartWorkList.ToArray(), baselineDaily, cfg.machineId, cfg.strictMode, detectedTheme);
+            }
 
             RenderOverviewInsights(activeUserChats, cfg);
             RenderConversations(activeUserChats, cfg);
@@ -5224,6 +5514,8 @@ namespace QuotaGuard
                     var filteredChats = new List<ConversationInfo>();
                     long fTok = 0, fHeavy = 0;
                     var fUserKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var fUserTok = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                    var fUserHeavy = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                     foreach (var c in adminChats)
                     {
                         if (DataStore.IsWorkAccount(c.AccountEmail, cfg.adminAccountsFilter))
@@ -5232,7 +5524,15 @@ namespace QuotaGuard
                             long eff = c.EffectiveTokens;
                             fTok += eff;
                             if (c.IsHeavy) fHeavy += eff;
-                            fUserKeys.Add((c.UserName ?? "") + "@" + (c.MachineId ?? ""));
+                            string ck = (c.UserName ?? "") + "@" + (c.MachineId ?? "");
+                            fUserKeys.Add(ck);
+                            long prevU;
+                            fUserTok[ck] = (fUserTok.TryGetValue(ck, out prevU) ? prevU : 0L) + eff;
+                            if (c.IsHeavy)
+                            {
+                                long prevH;
+                                fUserHeavy[ck] = (fUserHeavy.TryGetValue(ck, out prevH) ? prevH : 0L) + eff;
+                            }
                         }
                     }
                     adminChats = filteredChats;
@@ -5242,8 +5542,19 @@ namespace QuotaGuard
                     foreach (var u in users)
                     {
                         string uk = !string.IsNullOrWhiteSpace(u.UserKey) ? u.UserKey : ((u.UserName ?? "") + "@" + (u.MachineId ?? ""));
-                        if (fUserKeys.Contains(uk)) filteredUsers.Add(u);
+                        if (fUserKeys.Contains(uk))
+                        {
+                            long ut;
+                            fUserTok.TryGetValue(uk, out ut);
+                            long uh;
+                            fUserHeavy.TryGetValue(uk, out uh);
+                            u.TotalTokens = ut;
+                            u.HeavyTokens = uh;
+                            u.SharePercent = fTok > 0 ? Math.Round((ut * 100.0 / fTok), 1) : 0.0;
+                            filteredUsers.Add(u);
+                        }
                     }
+                    filteredUsers.Sort(delegate(TeamUserSummary a, TeamUserSummary b) { return b.TotalTokens.CompareTo(a.TotalTokens); });
                     users = filteredUsers;
                     var filterCount = DataStore.ParseAccountList(cfg.adminAccountsFilter).Count;
                     adminFilterHint.Text = "فیلتر ادمین: " + DataStore.FormatNumber(filterCount) + " اکانت · روی هر کاربر کلیک کنید";
@@ -5260,6 +5571,7 @@ namespace QuotaGuard
                 adminKpiAlerts.Text = DataStore.FormatNumber(teamAlerts);
 
                 RenderAccountChips(adminFilterChipsPanel, DataStore.ParseAccountList(cfg.adminAccountsFilter), RemoveAdminFilterEmail, detectedTheme, true);
+                RenderAdminUsersComparison(users, teamTokens, detectedTheme);
                 RenderAdminAccountQuotas(adminChats, cfg, detectedTheme);
                 RenderExpandableAdminUsers(users, adminChats, cfg);
             }
@@ -5496,59 +5808,226 @@ namespace QuotaGuard
             }
         }
 
-        void RenderWeeklyChart(DateTime[] days, long[] burns, bool[] isWork, double baselineDaily, string machineId, bool strictMode, ThemePalette pal)
+        void BuildChartMoreMenu(ThemePalette pal)
+        {
+            if (chartMoreOptionsPanel == null) return;
+            if (chartMorePopupCard != null)
+            {
+                chartMorePopupCard.Background = new SolidColorBrush(pal.Surface);
+                chartMorePopupCard.BorderBrush = new SolidColorBrush(pal.Border);
+            }
+            chartMoreOptionsPanel.Children.Clear();
+            int[] options = new[] { 1, 7, 10, 14, 21 };
+            string[] labels = new[] { "امروز (ساعتی)", "هفته (۷ روز)", "۱۰ روز اخیر", "۱۴ روز اخیر", "۲۱ روز اخیر" };
+            for (int k = 0; k < options.Length; k++)
+            {
+                int daysVal = options[k];
+                bool isActive = (selectedChartDays == daysVal);
+                var row = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 1, 0, 1),
+                    Background = isActive ? new SolidColorBrush(pal.AccentSoftBg) : Brushes.Transparent,
+                    Cursor = Cursors.Hand
+                };
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var lbl = new TextBlock
+                {
+                    Text = labels[k],
+                    FontSize = 11.5,
+                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = new SolidColorBrush(isActive ? pal.Accent : pal.TextPrimary),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(lbl, 0);
+                g.Children.Add(lbl);
+                if (isActive)
+                {
+                    var chk = new TextBlock
+                    {
+                        Text = "✓",
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = new SolidColorBrush(pal.Accent),
+                        Margin = new Thickness(8, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(chk, 1);
+                    g.Children.Add(chk);
+                }
+                row.Child = g;
+                row.MouseEnter += delegate { if (!isActive) row.Background = new SolidColorBrush(pal.SurfaceAlt); };
+                row.MouseLeave += delegate { if (!isActive) row.Background = Brushes.Transparent; };
+                row.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev)
+                {
+                    ev.Handled = true;
+                    selectedChartDays = daysVal;
+                    if (chartMorePopup != null) chartMorePopup.IsOpen = false;
+                    RefreshData();
+                };
+                chartMoreOptionsPanel.Children.Add(row);
+            }
+        }
+
+        void BuildModelRangeMenu(ThemePalette pal)
+        {
+            if (modelRangeOptionsPanel == null) return;
+            if (modelRangePopupCard != null)
+            {
+                modelRangePopupCard.Background = new SolidColorBrush(pal.Surface);
+                modelRangePopupCard.BorderBrush = new SolidColorBrush(pal.Border);
+            }
+            modelRangeOptionsPanel.Children.Clear();
+            string[] values = new[] { "today", "week", "month" };
+            string[] labels = new[] { "امروز", "هفته جاری", "ماه جاری" };
+            for (int k = 0; k < values.Length; k++)
+            {
+                string val = values[k];
+                bool isActive = (selectedModelRange == val);
+                var row = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 1, 0, 1),
+                    Background = isActive ? new SolidColorBrush(pal.AccentSoftBg) : Brushes.Transparent,
+                    Cursor = Cursors.Hand
+                };
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var lbl = new TextBlock
+                {
+                    Text = labels[k],
+                    FontSize = 11.5,
+                    FontWeight = isActive ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = new SolidColorBrush(isActive ? pal.Accent : pal.TextPrimary),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(lbl, 0);
+                g.Children.Add(lbl);
+                if (isActive)
+                {
+                    var chk = new TextBlock
+                    {
+                        Text = "✓",
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = new SolidColorBrush(pal.Accent),
+                        Margin = new Thickness(8, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    Grid.SetColumn(chk, 1);
+                    g.Children.Add(chk);
+                }
+                row.Child = g;
+                row.MouseEnter += delegate { if (!isActive) row.Background = new SolidColorBrush(pal.SurfaceAlt); };
+                row.MouseLeave += delegate { if (!isActive) row.Background = Brushes.Transparent; };
+                row.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev)
+                {
+                    ev.Handled = true;
+                    selectedModelRange = val;
+                    if (modelRangePopup != null) modelRangePopup.IsOpen = false;
+                    RefreshData();
+                };
+                modelRangeOptionsPanel.Children.Add(row);
+            }
+        }
+
+        void RenderTodayHourlyChart(List<ConversationInfo> activeUserChats, string machineId, bool strictMode, ThemePalette pal)
         {
             if (weeklyChartGrid == null) return;
             weeklyChartGrid.Children.Clear();
             weeklyChartGrid.ColumnDefinitions.Clear();
 
-            long maxBurn = 0;
-            int peakIdx = -1;
-            for (int i = 0; i < 7; i++)
+            var today = DateTime.Now.Date;
+            int nowHour = DateTime.Now.Hour;
+            var hourlyMap = selectedAiFilter == "all" ? DataStore.LoadTodayHourlyBurnMap() : new Dictionary<int, long>();
+
+            // Fallback when hourly buckets aren't recorded yet: group today's conversations by their local update hour
+            if (hourlyMap.Count == 0 && activeUserChats != null)
             {
-                if (burns[i] > maxBurn) { maxBurn = burns[i]; peakIdx = i; }
+                foreach (var c in activeUserChats)
+                {
+                    var local = c.UpdatedAt.ToLocalTime();
+                    if (local.Date != today) continue;
+                    long eff = c.EffectiveTokens;
+                    if (eff <= 0) continue;
+                    int h = local.Hour;
+                    long prev;
+                    hourlyMap[h] = (hourlyMap.TryGetValue(h, out prev) ? prev : 0L) + eff;
+                }
             }
 
-            string defaultReadout = peakIdx >= 0 && maxBurn > 0
-                ? "بیشترین: " + PersianWeekdayShort(days[peakIdx].DayOfWeek) + " · " + DataStore.FormatTokensCompact(maxBurn)
-                : "روی هر روز بروید";
+            if (hourlyMap.Count == 0)
+            {
+                if (chartHoverReadout != null)
+                {
+                    chartHoverReadout.Text = "امروز";
+                    chartHoverReadout.Foreground = new SolidColorBrush(pal.TextMuted);
+                }
+                weeklyChartGrid.Children.Add(new TextBlock
+                {
+                    Text = "امروز هنوز مصرف ساعتی ثبت نشده است.",
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(pal.TextMuted),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                return;
+            }
+
+            int startHour = 23;
+            foreach (var h in hourlyMap.Keys)
+                if (h < startHour) startHour = h;
+            if (startHour > nowHour) startHour = nowHour;
+
+            int count = (nowHour - startHour) + 1;
+            if (count < 1) count = 1;
+
+            long maxBurn = 0;
+            int peakHour = startHour;
+            for (int h = startHour; h <= nowHour; h++)
+            {
+                long v = hourlyMap.ContainsKey(h) ? hourlyMap[h] : 0L;
+                if (v > maxBurn) { maxBurn = v; peakHour = h; }
+            }
+
+            string defaultReadout = maxBurn > 0
+                ? "اوج امروز: ساعت " + DataStore.ToPersianDigits(peakHour.ToString("00", CultureInfo.InvariantCulture)) + ":۰۰ · " + DataStore.FormatTokensCompact(maxBurn)
+                : "روی هر ساعت بروید";
             if (chartHoverReadout != null)
             {
                 chartHoverReadout.Text = defaultReadout;
                 chartHoverReadout.Foreground = new SolidColorBrush(pal.TextMuted);
             }
 
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < count; i++)
                 weeklyChartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            for (int i = 0; i < 7; i++)
-            {
-                int idx = i;
-                DateTime day = days[i];
-                long burn = burns[i];
-                bool isToday = (i == 6);
-                bool isPeak = (i == peakIdx && maxBurn > 0);
-                bool workDay = isWork[i];
+            double barWidth = count <= 7 ? 30.0 : (count <= 10 ? 22.0 : (count <= 14 ? 16.0 : 11.0));
+            double colMargin = count <= 7 ? 4.0 : (count <= 10 ? 2.5 : (count <= 14 ? 1.5 : 1.0));
+            double labelFontSize = count <= 10 ? 10.0 : 8.5;
 
-                // Classify day status using continuous gradient thresholds (18M / 20M / 22M / 28M / 30M / 35M+)
-                string dayStatus;
-                Color barColor;
-                if (burn <= 0)
+            for (int i = 0; i < count; i++)
+            {
+                int hour = startHour + i;
+                long burn = hourlyMap.ContainsKey(hour) ? hourlyMap[hour] : 0L;
+                bool isCurrentHour = (hour == nowHour);
+
+                Color barColor = burn <= 0 ? pal.TrackBg : pal.Accent;
+                if (burn > 0)
                 {
-                    dayStatus = "بدون مصرف";
-                    barColor = pal.TrackBg;
-                }
-                else
-                {
-                    string dummyMascot;
-                    EvaluateDailyBurn(burn, machineId, strictMode, out dayStatus, out barColor, out dummyMascot);
+                    if (burn >= maxBurn * 0.85 && count >= 3) barColor = Color.FromRgb(217, 119, 6);
                 }
 
                 var colGrid = new Grid
                 {
                     Background = Brushes.Transparent,
                     Cursor = Cursors.Hand,
-                    Margin = new Thickness(4, 0, 4, 0)
+                    Margin = new Thickness(colMargin, 0, colMargin, 0)
                 };
                 colGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
                 colGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -5559,31 +6038,31 @@ namespace QuotaGuard
                 var barHost = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 7) };
                 var bar = new Border
                 {
-                    Width = 30,
+                    Width = barWidth,
                     Height = barH,
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    CornerRadius = new CornerRadius(7, 7, 3, 3),
+                    CornerRadius = new CornerRadius(count <= 10 ? 7 : 5, count <= 10 ? 7 : 5, 3, 3),
                     Background = new SolidColorBrush(barColor),
-                    Opacity = isToday ? 1.0 : (burn > 0 ? 0.82 : 0.55),
+                    Opacity = isCurrentHour ? 1.0 : (burn > 0 ? 0.82 : 0.45),
                     VerticalAlignment = VerticalAlignment.Bottom
                 };
                 barHost.Children.Add(bar);
                 Grid.SetRow(barHost, 0);
                 colGrid.Children.Add(barHost);
 
+                string hrLabel = DataStore.ToPersianDigits(hour.ToString("00", CultureInfo.InvariantCulture));
                 var lbl = new TextBlock
                 {
-                    Text = isToday ? "امروز" : PersianWeekdayShort(day.DayOfWeek),
-                    FontSize = 10.5,
-                    FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
-                    Foreground = new SolidColorBrush(isToday ? pal.TextPrimary : (workDay ? pal.TextMuted : Color.FromArgb(140, pal.TextMuted.R, pal.TextMuted.G, pal.TextMuted.B))),
+                    Text = isCurrentHour ? "اکنون" : hrLabel,
+                    FontSize = labelFontSize,
+                    FontWeight = isCurrentHour ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = new SolidColorBrush(isCurrentHour ? pal.TextPrimary : pal.TextMuted),
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
                 Grid.SetRow(lbl, 1);
                 colGrid.Children.Add(lbl);
 
-                string jalali = DataStore.FormatJalaliDay(new DateTimeOffset(day, DateTimeOffset.Now.Offset));
-                string hoverText = jalali + " · " + dayStatus + (burn > 0 ? " · " + DataStore.FormatTokensCompact(burn) : "");
+                string hoverText = "ساعت " + hrLabel + ":۰۰ · " + (burn > 0 ? DataStore.FormatTokensCompact(burn) : "بدون مصرف");
                 colGrid.ToolTip = hoverText;
 
                 Color hoverCol = barColor;
@@ -5598,7 +6077,7 @@ namespace QuotaGuard
                 };
                 colGrid.MouseLeave += delegate
                 {
-                    bar.Opacity = isToday ? 1.0 : (burn > 0 ? 0.82 : 0.55);
+                    bar.Opacity = isCurrentHour ? 1.0 : (burn > 0 ? 0.82 : 0.45);
                     if (chartHoverReadout != null)
                     {
                         chartHoverReadout.Text = defaultReadout;
@@ -5606,7 +6085,142 @@ namespace QuotaGuard
                     }
                 };
 
-                Grid.SetColumn(colGrid, 6 - i);
+                Grid.SetColumn(colGrid, (count - 1) - i);
+                weeklyChartGrid.Children.Add(colGrid);
+            }
+        }
+
+        void RenderWeeklyChart(DateTime[] days, long[] burns, bool[] isWork, double baselineDaily, string machineId, bool strictMode, ThemePalette pal)
+        {
+            if (weeklyChartGrid == null) return;
+            weeklyChartGrid.Children.Clear();
+            weeklyChartGrid.ColumnDefinitions.Clear();
+
+            int count = days != null ? days.Length : 0;
+            if (count == 0)
+            {
+                if (chartHoverReadout != null)
+                {
+                    chartHoverReadout.Text = "بالای ۴M";
+                    chartHoverReadout.Foreground = new SolidColorBrush(pal.TextMuted);
+                }
+                weeklyChartGrid.Children.Add(new TextBlock
+                {
+                    Text = "هنوز روزی با مصرف بالای ۴ میلیون توکن ثبت نشده است.",
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(pal.TextMuted),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                return;
+            }
+
+            long maxBurn = 0;
+            int peakIdx = -1;
+            for (int i = 0; i < count; i++)
+            {
+                if (burns[i] > maxBurn) { maxBurn = burns[i]; peakIdx = i; }
+            }
+
+            string peakDateLabel = peakIdx >= 0
+                ? (count > 7 ? DataStore.FormatJalaliDay(new DateTimeOffset(days[peakIdx], DateTimeOffset.Now.Offset)) : PersianWeekdayShort(days[peakIdx].DayOfWeek))
+                : "";
+            string defaultReadout = peakIdx >= 0 && maxBurn > 0
+                ? "بیشترین: " + peakDateLabel + " · " + DataStore.FormatTokensCompact(maxBurn)
+                : "روی هر روز بروید";
+            if (chartHoverReadout != null)
+            {
+                chartHoverReadout.Text = defaultReadout;
+                chartHoverReadout.Foreground = new SolidColorBrush(pal.TextMuted);
+            }
+
+            for (int i = 0; i < count; i++)
+                weeklyChartGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            DateTime todayDate = DateTime.Now.Date;
+            double barWidth = count <= 7 ? 30.0 : (count <= 10 ? 22.0 : (count <= 14 ? 16.0 : 11.0));
+            double colMargin = count <= 7 ? 4.0 : (count <= 10 ? 2.5 : (count <= 14 ? 1.5 : 1.0));
+            double labelFontSize = count <= 7 ? 10.5 : (count <= 10 ? 9.5 : (count <= 14 ? 8.5 : 7.5));
+            bool showShortJalali = count > 7;
+
+            for (int i = 0; i < count; i++)
+            {
+                DateTime day = days[i];
+                long burn = burns[i];
+                bool isToday = (day.Date == todayDate);
+                bool workDay = isWork[i];
+
+                // Classify day status using continuous gradient thresholds (18M / 20M / 22M / 28M / 30M / 35M+)
+                string dayStatus;
+                Color barColor;
+                string dummyMascot;
+                EvaluateDailyBurn(burn, machineId, strictMode, out dayStatus, out barColor, out dummyMascot);
+
+                var colGrid = new Grid
+                {
+                    Background = Brushes.Transparent,
+                    Cursor = Cursors.Hand,
+                    Margin = new Thickness(colMargin, 0, colMargin, 0)
+                };
+                colGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                colGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                double maxBarH = 66.0;
+                double barH = Math.Max(10.0, (double)burn / Math.Max(1L, maxBurn) * maxBarH);
+
+                var barHost = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 7) };
+                var bar = new Border
+                {
+                    Width = barWidth,
+                    Height = barH,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    CornerRadius = new CornerRadius(count <= 10 ? 7 : 5, count <= 10 ? 7 : 5, 3, 3),
+                    Background = new SolidColorBrush(barColor),
+                    Opacity = isToday ? 1.0 : 0.82,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+                barHost.Children.Add(bar);
+                Grid.SetRow(barHost, 0);
+                colGrid.Children.Add(barHost);
+
+                string jalaliShort = FormatJalaliDayShort(day);
+                string axisLabel = isToday ? "امروز" : (showShortJalali ? jalaliShort : PersianWeekdayShort(day.DayOfWeek));
+                var lbl = new TextBlock
+                {
+                    Text = axisLabel,
+                    FontSize = labelFontSize,
+                    FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = new SolidColorBrush(isToday ? pal.TextPrimary : (workDay ? pal.TextMuted : Color.FromArgb(140, pal.TextMuted.R, pal.TextMuted.G, pal.TextMuted.B))),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                Grid.SetRow(lbl, 1);
+                colGrid.Children.Add(lbl);
+
+                string jalali = DataStore.FormatJalaliDay(new DateTimeOffset(day, DateTimeOffset.Now.Offset));
+                string hoverText = jalali + " · " + dayStatus + " · " + DataStore.FormatTokensCompact(burn);
+                colGrid.ToolTip = hoverText;
+
+                Color hoverCol = barColor;
+                colGrid.MouseEnter += delegate
+                {
+                    bar.Opacity = 1.0;
+                    if (chartHoverReadout != null)
+                    {
+                        chartHoverReadout.Text = hoverText;
+                        chartHoverReadout.Foreground = new SolidColorBrush(hoverCol);
+                    }
+                };
+                colGrid.MouseLeave += delegate
+                {
+                    bar.Opacity = isToday ? 1.0 : 0.82;
+                    if (chartHoverReadout != null)
+                    {
+                        chartHoverReadout.Text = defaultReadout;
+                        chartHoverReadout.Foreground = new SolidColorBrush(pal.TextMuted);
+                    }
+                };
+
+                Grid.SetColumn(colGrid, (count - 1) - i);
                 weeklyChartGrid.Children.Add(colGrid);
             }
         }
@@ -5856,12 +6470,43 @@ namespace QuotaGuard
                     currentWeekChats.Add(c);
             }
 
-            // 4. Model Breakdown (top 4 models by token share in current week)
+            // 4. Model Breakdown (selectable: today / current week / current Jalali month)
+            var modelPalette = ThemeEngine.Detect();
+            if (modelRangeText != null)
+            {
+                modelRangeText.Text = selectedModelRange == "today" ? "امروز ▾" : (selectedModelRange == "month" ? "ماه جاری ▾" : "هفته جاری ▾");
+                modelRangeText.Foreground = new SolidColorBrush(modelPalette.Accent);
+            }
+            var modelSourceChats = new List<ConversationInfo>();
+            var persCal = new PersianCalendar();
+            int curJYear = persCal.GetYear(DateTime.Now);
+            int curJMonth = persCal.GetMonth(DateTime.Now);
+            DateTime localToday = DateTime.Now.Date;
+            if (selectedModelRange == "today")
+            {
+                foreach (var c in activeChats)
+                    if (c.UpdatedAt.ToLocalTime().Date == localToday)
+                        modelSourceChats.Add(c);
+            }
+            else if (selectedModelRange == "month")
+            {
+                foreach (var c in activeChats)
+                {
+                    var ld = c.UpdatedAt.ToLocalTime().DateTime;
+                    if (persCal.GetYear(ld) == curJYear && persCal.GetMonth(ld) == curJMonth)
+                        modelSourceChats.Add(c);
+                }
+            }
+            else
+            {
+                modelSourceChats = currentWeekChats;
+            }
+
             modelBreakdownList.Children.Clear();
             var modelWeights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var modelHeavy = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             long totalWeight = 0;
-            foreach (var c in currentWeekChats)
+            foreach (var c in modelSourceChats)
             {
                 string m = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
                 long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
@@ -5948,28 +6593,20 @@ namespace QuotaGuard
 
             // Fixed header: 4-point Gemini sparkle + "اعلانات" (weight 900 / Black)
             var notifHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 10) };
-            var sparkleRotate = new RotateTransform(0);
+            var sparkleBrush = new SolidColorBrush(Color.FromArgb(225, 226, 236, 255));
             var sparklePath = new System.Windows.Shapes.Path
             {
-                Data = Geometry.Parse("M12,1 L14.7,9.3 L23,12 L14.7,14.7 L12,23 L9.3,14.7 L1,12 L9.3,9.3 Z"),
-                Fill = new SolidColorBrush(Color.FromArgb(225, 226, 236, 255)),
-                Width = 15,
-                Height = 15,
+                Data = Geometry.Parse("M12,2 L14.6,9.4 L22,12 L14.6,14.6 L12,22 L9.4,14.6 L2,12 L9.4,9.4 Z"),
+                Fill = sparkleBrush,
+                Stroke = sparkleBrush,
+                StrokeThickness = 1.2,
+                StrokeLineJoin = PenLineJoin.Round,
+                Width = 18,
+                Height = 18,
                 Stretch = Stretch.Uniform,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 7, 0),
-                RenderTransformOrigin = new Point(0.5, 0.5),
-                RenderTransform = sparkleRotate
+                Margin = new Thickness(0, 0, 7, 0)
             };
-            var sparkleAnim = new DoubleAnimationUsingKeyFrames
-            {
-                RepeatBehavior = RepeatBehavior.Forever
-            };
-            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(0))));
-            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(45, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.5)), new SineEase { EasingMode = EasingMode.EaseInOut }));
-            sparkleAnim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(3.0)), new SineEase { EasingMode = EasingMode.EaseInOut }));
-            sparkleAnim.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(4.2))));
-            sparkleRotate.BeginAnimation(RotateTransform.AngleProperty, sparkleAnim);
             notifHeader.Children.Add(sparklePath);
             notifHeader.Children.Add(new TextBlock
             {
@@ -6021,7 +6658,7 @@ namespace QuotaGuard
             else
             {
                 bodyBlock.Inlines.Add(new System.Windows.Documents.Run("فعلا اعلانی نیست "));
-                bodyBlock.Inlines.Add(new System.Windows.Documents.Run(":)") { FlowDirection = FlowDirection.LeftToRight });
+                bodyBlock.Inlines.Add(new System.Windows.Documents.Run("\u202D:)\u202C"));
                 bodyBlock.Inlines.Add(new System.Windows.Documents.Run(" گفتگوهای اخیر در وضعیت مناسبی قرار دارند."));
                 subMeta = "فعلا اعلانی وجود ندارد";
             }
@@ -6034,6 +6671,686 @@ namespace QuotaGuard
                 Foreground = new SolidColorBrush(Color.FromArgb(165, 208, 222, 248)),
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
+        }
+
+        void RenderAdminUsersComparison(List<TeamUserSummary> users, long teamTokens, ThemePalette pal)
+        {
+            if (adminCompareCard == null || adminCompareList == null) return;
+            adminCompareList.Children.Clear();
+            if (users == null || users.Count == 0)
+            {
+                adminCompareCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            adminCompareCard.Visibility = Visibility.Visible;
+            if (adminCompareTotal != null)
+                adminCompareTotal.Text = "مجموع: " + DataStore.FormatTokensCompact(teamTokens);
+
+            var sorted = new List<TeamUserSummary>(users);
+            sorted.Sort((a, b) => b.TotalTokens.CompareTo(a.TotalTokens));
+            long maxTok = sorted[0].TotalTokens;
+
+            Color[] barPalette = new[]
+            {
+                Color.FromRgb(66, 30, 117),
+                Color.FromRgb(99, 102, 241),
+                Color.FromRgb(14, 165, 233),
+                Color.FromRgb(16, 185, 129),
+                Color.FromRgb(217, 119, 6),
+                Color.FromRgb(139, 92, 246)
+            };
+
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                var u = sorted[i];
+                double pctOfMax = maxTok > 0 ? Math.Max(3.0, (u.TotalTokens * 100.0) / maxTok) : 0.0;
+                double sharePct = teamTokens > 0 ? (u.TotalTokens * 100.0) / teamTokens : u.SharePercent;
+                Color barClr = barPalette[i % barPalette.Length];
+
+                var row = new StackPanel { Margin = new Thickness(0, i == 0 ? 0 : 9, 0, 0) };
+                var top = new Grid();
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                left.Children.Add(new Ellipse
+                {
+                    Width = 7,
+                    Height = 7,
+                    Fill = new SolidColorBrush(barClr),
+                    Margin = new Thickness(0, 1, 7, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                left.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(u.UserName) ? "کاربر" : u.UserName,
+                    FontSize = 12,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(pal.TextPrimary)
+                });
+                if (!string.IsNullOrWhiteSpace(u.MachineId))
+                {
+                    left.Children.Add(new TextBlock
+                    {
+                        Text = "· " + u.MachineId,
+                        FontSize = 10.5,
+                        Foreground = new SolidColorBrush(pal.TextMuted),
+                        Margin = new Thickness(6, 1, 0, 0),
+                        FlowDirection = FlowDirection.LeftToRight
+                    });
+                }
+                Grid.SetColumn(left, 0);
+                top.Children.Add(left);
+
+                var right = new TextBlock
+                {
+                    Text = DataStore.FormatTokensCompact(u.TotalTokens) + " · " + DataStore.FormatPercent(sharePct),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(pal.TextSecondary),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(right, 1);
+                top.Children.Add(right);
+                row.Children.Add(top);
+
+                row.Children.Add(new ProgressBar
+                {
+                    Height = 7,
+                    Minimum = 0,
+                    Maximum = 100,
+                    Value = pctOfMax,
+                    Background = new SolidColorBrush(pal.TrackBg),
+                    Foreground = new SolidColorBrush(barClr),
+                    BorderThickness = new Thickness(0),
+                    Margin = new Thickness(0, 4, 0, 0)
+                });
+
+                adminCompareList.Children.Add(row);
+            }
+        }
+
+        UIElement BuildAdminUserMiniDashboard(TeamUserSummary u, string uKey, List<ConversationInfo> userChats, GuardConfig cfg, ThemePalette pal)
+        {
+            var grid = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            int uChartDays;
+            if (!adminUserChartDays.TryGetValue(uKey, out uChartDays)) uChartDays = 7;
+            string uModelRange;
+            if (!adminUserModelRange.TryGetValue(uKey, out uModelRange)) uModelRange = "week";
+
+            string myMachine = string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId;
+            bool isSelf = string.Equals(u.UserName ?? "", cfg.userName ?? "", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(u.MachineId ?? "", myMachine ?? "", StringComparison.OrdinalIgnoreCase);
+
+            // Build daily map: prefer synced DailyUsage (or local daily_usage.json for self), fallback to userChats
+            var dailyMap = new Dictionary<string, long>(StringComparer.Ordinal);
+            if (isSelf)
+            {
+                foreach (var kv in DataStore.LoadDailyBurnMap()) dailyMap[kv.Key] = kv.Value;
+            }
+            if (dailyMap.Count == 0 && u.DailyUsage != null && u.DailyUsage.Count > 0)
+            {
+                foreach (var kv in u.DailyUsage) dailyMap[kv.Key] = kv.Value;
+            }
+            if (dailyMap.Count == 0)
+            {
+                foreach (var c in userChats)
+                {
+                    string dk = c.UpdatedAt.ToLocalTime().Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    long prev;
+                    dailyMap[dk] = (dailyMap.TryGetValue(dk, out prev) ? prev : 0L) + c.EffectiveTokens;
+                }
+            }
+
+            // Build today's hourly map
+            string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var hourlyMap = new Dictionary<int, long>();
+            if (isSelf)
+            {
+                foreach (var kv in DataStore.LoadTodayHourlyBurnMap()) hourlyMap[kv.Key] = kv.Value;
+            }
+            if (hourlyMap.Count == 0 && u.TodayHourly != null && u.TodayHourly.Count > 0 && string.Equals(u.TodayHourlyDate, todayKey, StringComparison.Ordinal))
+            {
+                foreach (var kv in u.TodayHourly) hourlyMap[kv.Key] = kv.Value;
+            }
+            if (hourlyMap.Count == 0)
+            {
+                DateTime td = DateTime.Now.Date;
+                foreach (var c in userChats)
+                {
+                    var lt = c.UpdatedAt.ToLocalTime();
+                    if (lt.Date != td) continue;
+                    long eff = c.EffectiveTokens;
+                    if (eff <= 0) continue;
+                    long prev;
+                    hourlyMap[lt.Hour] = (hourlyMap.TryGetValue(lt.Hour, out prev) ? prev : 0L) + eff;
+                }
+            }
+
+            // Right card (col 0 in RTL): User's burn chart matching main dashboard rules
+            var chartCard = new Border
+            {
+                Background = Brushes.White,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(236, 238, 245)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10)
+            };
+            var chartStack = new StackPanel();
+            var chartHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            chartHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            chartHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var titleWrap = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleWrap.Children.Add(new TextBlock
+            {
+                Text = "روند ",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(74, 71, 92)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var chartPillText = new TextBlock
+            {
+                Text = uChartDays == 1 ? "امروز ▾" : (uChartDays == 7 ? "هفته ▾" : (DataStore.FormatNumber(uChartDays) + " روز ▾")),
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Foreground = new SolidColorBrush(pal.Accent),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var chartPill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(5, 1, 5, 1),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Child = chartPillText
+            };
+            var chartPopupPanel = new StackPanel();
+            var chartPopupCard = new Border
+            {
+                CornerRadius = new CornerRadius(11),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4),
+                MinWidth = 112,
+                Background = new SolidColorBrush(pal.Surface),
+                BorderBrush = new SolidColorBrush(pal.Border),
+                Child = chartPopupPanel
+            };
+            var chartPopup = new System.Windows.Controls.Primitives.Popup
+            {
+                PlacementTarget = chartPill,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                StaysOpen = false,
+                AllowsTransparency = true,
+                VerticalOffset = 4,
+                Child = chartPopupCard
+            };
+            DateTime uChartClosedAt = DateTime.MinValue;
+            chartPopup.Closed += delegate { uChartClosedAt = DateTime.UtcNow; };
+            chartPill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev) { ev.Handled = true; };
+            chartPill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs ev)
+            {
+                ev.Handled = true;
+                if (chartPopup.IsOpen) { chartPopup.IsOpen = false; return; }
+                if ((DateTime.UtcNow - uChartClosedAt).TotalMilliseconds < 250) return;
+                chartPopupPanel.Children.Clear();
+                int[] opts = new[] { 1, 7, 10, 14, 21 };
+                string[] lbls = new[] { "امروز (ساعتی)", "هفته (۷ روز)", "۱۰ روز اخیر", "۱۴ روز اخیر", "۲۱ روز اخیر" };
+                for (int k = 0; k < opts.Length; k++)
+                {
+                    int dv = opts[k];
+                    bool act = (uChartDays == dv);
+                    var r = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(10, 6, 10, 6),
+                        Margin = new Thickness(0, 1, 0, 1),
+                        Background = act ? new SolidColorBrush(pal.AccentSoftBg) : Brushes.Transparent,
+                        Cursor = Cursors.Hand
+                    };
+                    r.Child = new TextBlock
+                    {
+                        Text = lbls[k] + (act ? "  ✓" : ""),
+                        FontSize = 11,
+                        FontWeight = act ? FontWeights.Bold : FontWeights.Normal,
+                        Foreground = new SolidColorBrush(act ? pal.Accent : pal.TextPrimary)
+                    };
+                    r.MouseLeftButtonDown += delegate(object s2, MouseButtonEventArgs ev2)
+                    {
+                        ev2.Handled = true;
+                        adminUserChartDays[uKey] = dv;
+                        chartPopup.IsOpen = false;
+                        RefreshData();
+                    };
+                    chartPopupPanel.Children.Add(r);
+                }
+                chartPopup.IsOpen = true;
+            };
+            chartPill.MouseEnter += delegate { chartPill.Background = new SolidColorBrush(pal.AccentSoftBg); };
+            chartPill.MouseLeave += delegate { chartPill.Background = Brushes.Transparent; };
+            titleWrap.Children.Add(chartPill);
+            titleWrap.Children.Add(chartPopup);
+            chartHeader.Children.Add(titleWrap);
+
+            var chartReadout = new TextBlock
+            {
+                Text = "",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 97, 122)),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(chartReadout, 1);
+            chartHeader.Children.Add(chartReadout);
+            chartStack.Children.Add(chartHeader);
+
+            var barsGrid = new Grid { Height = 74 };
+            string machineId = !string.IsNullOrWhiteSpace(u.MachineId) ? u.MachineId : (userChats.Count > 0 ? userChats[0].MachineId : "");
+
+            if (uChartDays == 1)
+            {
+                // Hourly mode for today (starting from first active hour)
+                if (hourlyMap.Count == 0)
+                {
+                    chartReadout.Text = "امروز";
+                    barsGrid.Children.Add(new TextBlock
+                    {
+                        Text = "امروز هنوز مصرف ساعتی ثبت نشده است.",
+                        FontSize = 10.5,
+                        Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+                else
+                {
+                    int nowHour = DateTime.Now.Hour;
+                    int startHour = 23;
+                    foreach (var h in hourlyMap.Keys) if (h < startHour) startHour = h;
+                    if (startHour > nowHour) startHour = nowHour;
+                    int count = Math.Max(1, (nowHour - startHour) + 1);
+                    long maxB = 0;
+                    int peakH = startHour;
+                    for (int h = startHour; h <= nowHour; h++)
+                    {
+                        long v = hourlyMap.ContainsKey(h) ? hourlyMap[h] : 0L;
+                        if (v > maxB) { maxB = v; peakH = h; }
+                    }
+                    string defR = maxB > 0
+                        ? "اوج امروز: ساعت " + DataStore.ToPersianDigits(peakH.ToString("00", CultureInfo.InvariantCulture)) + ":۰۰ · " + DataStore.FormatTokensCompact(maxB)
+                        : "امروز";
+                    chartReadout.Text = defR;
+                    for (int i = 0; i < count; i++)
+                        barsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    double bw = count <= 7 ? 18.0 : (count <= 12 ? 13.0 : 9.0);
+                    for (int i = 0; i < count; i++)
+                    {
+                        int hr = startHour + i;
+                        long b = hourlyMap.ContainsKey(hr) ? hourlyMap[hr] : 0L;
+                        bool isCur = (hr == nowHour);
+                        Color barClr = b <= 0 ? pal.TrackBg : (b >= maxB * 0.85 && count >= 3 ? Color.FromRgb(217, 119, 6) : pal.Accent);
+
+                        var col = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(1.5, 0, 1.5, 0) };
+                        col.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                        col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                        double barH = b <= 0 ? 4.0 : Math.Max(8.0, (double)b / Math.Max(1L, maxB) * 48.0);
+                        var bar = new Border
+                        {
+                            Width = bw,
+                            Height = barH,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            CornerRadius = new CornerRadius(5, 5, 2, 2),
+                            Background = new SolidColorBrush(barClr),
+                            Opacity = isCur ? 1.0 : (b > 0 ? 0.85 : 0.45),
+                            Margin = new Thickness(0, 0, 0, 4)
+                        };
+                        Grid.SetRow(bar, 0);
+                        col.Children.Add(bar);
+
+                        string hrLbl = DataStore.ToPersianDigits(hr.ToString("00", CultureInfo.InvariantCulture));
+                        var lbl = new TextBlock
+                        {
+                            Text = isCur ? "اکنون" : hrLbl,
+                            FontSize = count <= 10 ? 9.5 : 8.0,
+                            FontWeight = isCur ? FontWeights.Bold : FontWeights.Normal,
+                            Foreground = new SolidColorBrush(isCur ? Color.FromRgb(28, 13, 49) : Color.FromRgb(138, 135, 160)),
+                            HorizontalAlignment = HorizontalAlignment.Center
+                        };
+                        Grid.SetRow(lbl, 1);
+                        col.Children.Add(lbl);
+
+                        string hover = "ساعت " + hrLbl + ":۰۰ · " + (b > 0 ? DataStore.FormatTokensCompact(b) : "بدون مصرف");
+                        col.ToolTip = hover;
+                        Color hc = barClr;
+                        col.MouseEnter += delegate { bar.Opacity = 1.0; chartReadout.Text = hover; chartReadout.Foreground = new SolidColorBrush(b > 0 ? hc : Color.FromRgb(100, 97, 122)); };
+                        col.MouseLeave += delegate { bar.Opacity = isCur ? 1.0 : (b > 0 ? 0.85 : 0.45); chartReadout.Text = defR; chartReadout.Foreground = new SolidColorBrush(Color.FromRgb(100, 97, 122)); };
+                        Grid.SetColumn(col, (count - 1) - i);
+                        barsGrid.Children.Add(col);
+                    }
+                }
+            }
+            else
+            {
+                // Daily mode: skip days below 4M tokens, collect up to uChartDays active days
+                const long minChartBurn = 4000000L;
+                var today = DateTime.Now.Date;
+                var cDates = new List<DateTime>();
+                var cBurns = new List<long>();
+                for (int off = 0; off < 90 && cDates.Count < uChartDays; off++)
+                {
+                    DateTime d = today.AddDays(-off);
+                    string dk = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    long v = dailyMap.ContainsKey(dk) ? dailyMap[dk] : 0L;
+                    if (v < minChartBurn) continue;
+                    cDates.Add(d);
+                    cBurns.Add(v);
+                }
+                cDates.Reverse();
+                cBurns.Reverse();
+
+                if (cDates.Count == 0)
+                {
+                    chartReadout.Text = "بالای ۴M";
+                    barsGrid.Children.Add(new TextBlock
+                    {
+                        Text = "هنوز روزی با مصرف بالای ۴ میلیون توکن ثبت نشده است.",
+                        FontSize = 10.5,
+                        Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+                else
+                {
+                    int count = cDates.Count;
+                    long maxDay = 0;
+                    int peakIdx = -1;
+                    for (int i = 0; i < count; i++)
+                        if (cBurns[i] > maxDay) { maxDay = cBurns[i]; peakIdx = i; }
+
+                    string peakLbl = peakIdx >= 0
+                        ? (count > 7 ? DataStore.FormatJalaliDay(new DateTimeOffset(cDates[peakIdx], DateTimeOffset.Now.Offset)) : PersianWeekdayShort(cDates[peakIdx].DayOfWeek))
+                        : "";
+                    string defReadout = peakIdx >= 0 && maxDay > 0
+                        ? "بیشترین: " + peakLbl + " · " + DataStore.FormatTokensCompact(maxDay)
+                        : "بدون مصرف";
+                    chartReadout.Text = defReadout;
+
+                    for (int i = 0; i < count; i++)
+                        barsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    double bw = count <= 7 ? 18.0 : (count <= 10 ? 14.0 : (count <= 14 ? 11.0 : 8.0));
+                    bool showJalali = count > 7;
+                    for (int i = 0; i < count; i++)
+                    {
+                        DateTime d = cDates[i];
+                        long b = cBurns[i];
+                        bool isToday = (d.Date == today);
+                        Color barClr;
+                        string statusTxt;
+                        string dummy;
+                        EvaluateDailyBurn(b, machineId, cfg.strictMode, out statusTxt, out barClr, out dummy);
+
+                        var col = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(count <= 10 ? 2 : 1, 0, count <= 10 ? 2 : 1, 0) };
+                        col.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                        col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                        double barH = Math.Max(8.0, (double)b / Math.Max(1L, maxDay) * 48.0);
+                        var bar = new Border
+                        {
+                            Width = bw,
+                            Height = barH,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Bottom,
+                            CornerRadius = new CornerRadius(5, 5, 2, 2),
+                            Background = new SolidColorBrush(barClr),
+                            Opacity = isToday ? 1.0 : 0.85,
+                            Margin = new Thickness(0, 0, 0, 4)
+                        };
+                        Grid.SetRow(bar, 0);
+                        col.Children.Add(bar);
+
+                        var lbl = new TextBlock
+                        {
+                            Text = isToday ? "امروز" : (showJalali ? FormatJalaliDayShort(d) : PersianWeekdayShort(d.DayOfWeek)),
+                            FontSize = count <= 7 ? 9.5 : (count <= 10 ? 8.5 : 7.5),
+                            FontWeight = isToday ? FontWeights.Bold : FontWeights.Normal,
+                            Foreground = new SolidColorBrush(isToday ? Color.FromRgb(28, 13, 49) : Color.FromRgb(138, 135, 160)),
+                            HorizontalAlignment = HorizontalAlignment.Center
+                        };
+                        Grid.SetRow(lbl, 1);
+                        col.Children.Add(lbl);
+
+                        string jalali = DataStore.FormatJalaliDay(new DateTimeOffset(d, DateTimeOffset.Now.Offset));
+                        string hover = jalali + " · " + statusTxt + " · " + DataStore.FormatTokensCompact(b);
+                        col.ToolTip = hover;
+                        Color hc = barClr;
+                        col.MouseEnter += delegate { bar.Opacity = 1.0; chartReadout.Text = hover; chartReadout.Foreground = new SolidColorBrush(hc); };
+                        col.MouseLeave += delegate { bar.Opacity = isToday ? 1.0 : 0.85; chartReadout.Text = defReadout; chartReadout.Foreground = new SolidColorBrush(Color.FromRgb(100, 97, 122)); };
+                        Grid.SetColumn(col, (count - 1) - i);
+                        barsGrid.Children.Add(col);
+                    }
+                }
+            }
+            chartStack.Children.Add(barsGrid);
+            chartCard.Child = chartStack;
+            Grid.SetColumn(chartCard, 0);
+            grid.Children.Add(chartCard);
+
+            // Left card (col 2 in RTL): User's model breakdown with selectable Today / Current Week / Current Month
+            var modelCard = new Border
+            {
+                Background = Brushes.White,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(236, 238, 245)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10)
+            };
+            var mStack = new StackPanel();
+            var mHeader = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            mHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            mHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            mHeader.Children.Add(new TextBlock
+            {
+                Text = "مدل‌ها",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(74, 71, 92)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var mPillText = new TextBlock
+            {
+                Text = uModelRange == "today" ? "امروز ▾" : (uModelRange == "month" ? "ماه جاری ▾" : "هفته جاری ▾"),
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(pal.Accent),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var mPill = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(5, 1, 5, 1),
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Child = mPillText
+            };
+            var mPopupPanel = new StackPanel();
+            var mPopupCard = new Border
+            {
+                CornerRadius = new CornerRadius(11),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4),
+                MinWidth = 104,
+                Background = new SolidColorBrush(pal.Surface),
+                BorderBrush = new SolidColorBrush(pal.Border),
+                Child = mPopupPanel
+            };
+            var mPopup = new System.Windows.Controls.Primitives.Popup
+            {
+                PlacementTarget = mPill,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+                StaysOpen = false,
+                AllowsTransparency = true,
+                VerticalOffset = 4,
+                Child = mPopupCard
+            };
+            DateTime uModelClosedAt = DateTime.MinValue;
+            mPopup.Closed += delegate { uModelClosedAt = DateTime.UtcNow; };
+            mPill.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs ev) { ev.Handled = true; };
+            mPill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs ev)
+            {
+                ev.Handled = true;
+                if (mPopup.IsOpen) { mPopup.IsOpen = false; return; }
+                if ((DateTime.UtcNow - uModelClosedAt).TotalMilliseconds < 250) return;
+                mPopupPanel.Children.Clear();
+                string[] vals = new[] { "today", "week", "month" };
+                string[] lbls = new[] { "امروز", "هفته جاری", "ماه جاری" };
+                for (int k = 0; k < vals.Length; k++)
+                {
+                    string v = vals[k];
+                    bool act = (uModelRange == v);
+                    var r = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(10, 6, 10, 6),
+                        Margin = new Thickness(0, 1, 0, 1),
+                        Background = act ? new SolidColorBrush(pal.AccentSoftBg) : Brushes.Transparent,
+                        Cursor = Cursors.Hand
+                    };
+                    r.Child = new TextBlock
+                    {
+                        Text = lbls[k] + (act ? "  ✓" : ""),
+                        FontSize = 11,
+                        FontWeight = act ? FontWeights.Bold : FontWeights.Normal,
+                        Foreground = new SolidColorBrush(act ? pal.Accent : pal.TextPrimary)
+                    };
+                    r.MouseLeftButtonDown += delegate(object s2, MouseButtonEventArgs ev2)
+                    {
+                        ev2.Handled = true;
+                        adminUserModelRange[uKey] = v;
+                        mPopup.IsOpen = false;
+                        RefreshData();
+                    };
+                    mPopupPanel.Children.Add(r);
+                }
+                mPopup.IsOpen = true;
+            };
+            mPill.MouseEnter += delegate { mPill.Background = new SolidColorBrush(pal.AccentSoftBg); };
+            mPill.MouseLeave += delegate { mPill.Background = Brushes.Transparent; };
+            var mPillWrap = new StackPanel { Orientation = Orientation.Horizontal };
+            mPillWrap.Children.Add(mPill);
+            mPillWrap.Children.Add(mPopup);
+            Grid.SetColumn(mPillWrap, 1);
+            mHeader.Children.Add(mPillWrap);
+            mStack.Children.Add(mHeader);
+
+            // Filter userChats by selected model range (exact same rules as main dashboard)
+            DateTime nowLocal = DateTime.Now;
+            DateTime todayLocal = nowLocal.Date;
+            int daysSinceSat = ((int)nowLocal.DayOfWeek - (int)DayOfWeek.Saturday + 7) % 7;
+            DateTime weekStart = todayLocal.AddDays(-daysSinceSat);
+            var persCal = new PersianCalendar();
+            int curJY = persCal.GetYear(nowLocal);
+            int curJM = persCal.GetMonth(nowLocal);
+
+            // For self, use full local active conversations so counts match main dashboard 100%
+            List<ConversationInfo> modelPool = isSelf ? DataStore.LoadLocalConversations(cfg) : userChats;
+            var filteredModelChats = new List<ConversationInfo>();
+            foreach (var c in modelPool)
+            {
+                if (c.MutedChat) continue;
+                var ld = c.UpdatedAt.ToLocalTime().DateTime;
+                if (uModelRange == "today")
+                {
+                    if (ld.Date == todayLocal) filteredModelChats.Add(c);
+                }
+                else if (uModelRange == "month")
+                {
+                    if (persCal.GetYear(ld) == curJY && persCal.GetMonth(ld) == curJM) filteredModelChats.Add(c);
+                }
+                else
+                {
+                    if (ld.Date >= weekStart) filteredModelChats.Add(c);
+                }
+            }
+
+            var mWeights = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var mHeavy = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            long totalW = 0;
+            foreach (var c in filteredModelChats)
+            {
+                string mn = string.IsNullOrWhiteSpace(c.LastModel) ? "نامشخص" : c.LastModel.Trim();
+                long w = c.EffectiveTokens > 0 ? c.EffectiveTokens : 1;
+                if (!mWeights.ContainsKey(mn)) mWeights[mn] = 0;
+                mWeights[mn] += w;
+                if (c.IsHeavy) mHeavy[mn] = true;
+                totalW += w;
+            }
+            if (mWeights.Count == 0)
+            {
+                mStack.Children.Add(new TextBlock { Text = "داده‌ای ثبت نشده", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(138, 135, 160)) });
+            }
+            else
+            {
+                var mSorted = new List<KeyValuePair<string, long>>(mWeights);
+                mSorted.Sort((a, b) => b.Value.CompareTo(a.Value));
+                int take = Math.Min(4, mSorted.Count);
+                for (int i = 0; i < take; i++)
+                {
+                    var kv = mSorted[i];
+                    double pct = totalW > 0 ? (kv.Value * 100.0 / totalW) : 0;
+                    bool isH = mHeavy.ContainsKey(kv.Key) && mHeavy[kv.Key];
+
+                    var row = new StackPanel { Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 0) };
+                    var lbl = new Grid();
+                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    lbl.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    lbl.Children.Add(new TextBlock
+                    {
+                        Text = kv.Key + (isH ? " (سنگین)" : ""),
+                        FontSize = 10.5,
+                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(146, 64, 14) : Color.FromRgb(74, 71, 92)),
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    });
+                    var pctTb = new TextBlock
+                    {
+                        Text = DataStore.FormatPercent(pct),
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Color.FromRgb(28, 13, 49))
+                    };
+                    Grid.SetColumn(pctTb, 1);
+                    lbl.Children.Add(pctTb);
+                    row.Children.Add(lbl);
+                    row.Children.Add(new ProgressBar
+                    {
+                        Height = 3,
+                        Minimum = 0,
+                        Maximum = 100,
+                        Value = Math.Max(3, pct),
+                        Background = new SolidColorBrush(Color.FromRgb(241, 242, 248)),
+                        Foreground = new SolidColorBrush(isH ? Color.FromRgb(217, 119, 6) : Color.FromRgb(96, 65, 147)),
+                        BorderThickness = new Thickness(0),
+                        Margin = new Thickness(0, 3, 0, 0)
+                    });
+                    mStack.Children.Add(row);
+                }
+            }
+            modelCard.Child = mStack;
+            Grid.SetColumn(modelCard, 2);
+            grid.Children.Add(modelCard);
+
+            return grid;
         }
 
         void RenderAdminAccountQuotas(List<ConversationInfo> adminChats, GuardConfig cfg, ThemePalette pal)
@@ -6348,8 +7665,9 @@ namespace QuotaGuard
                 {
                     if (c.UpdatedAt < cutoff7d) continue;
                     rCount++;
-                    rTok += c.LastTokens;
-                    if (c.IsHeavy) rHeavy += c.LastTokens;
+                    long eff = c.EffectiveTokens;
+                    rTok += eff;
+                    if (c.IsHeavy) rHeavy += eff;
                     double cScale = DataStore.GetThresholdScale(c.MachineId);
                     bool isCrit = c.LastTokens >= (long)Math.Round(cfg.stopTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.stopSizeKB * 1024L * cScale);
                     bool isHigh = !isCrit && (c.LastTokens >= (long)Math.Round(cfg.warnTokens * cScale) || c.LastSeenSize >= (long)Math.Round(cfg.warnSizeKB * 1024L * cScale) || c.Steps >= Math.Max(1, (int)Math.Round(cfg.warnSteps * cScale)));
@@ -6605,6 +7923,8 @@ namespace QuotaGuard
                         Padding = new Thickness(12, 10, 12, 4)
                     };
                     var bodyStack = new StackPanel();
+                    if (userChats.Count > 0 || u.TotalTokens > 0)
+                        bodyStack.Children.Add(BuildAdminUserMiniDashboard(u, uKey, userChats, cfg, ThemeEngine.Detect()));
                     if (shownChats.Count == 0)
                     {
                         bodyStack.Children.Add(new TextBlock
@@ -6638,14 +7958,14 @@ namespace QuotaGuard
                 var chats = (team != null && team.Conversations.Count > 0) ? team.Conversations : DataStore.LoadLocalConversations(cfg);
 
                 var sb = new StringBuilder();
-                sb.AppendLine("UserName,MachineId,AccountEmail,ChatTitle,Model,IsHeavy,Tokens,SizeKB,Steps,UpdatedAt");
+                sb.AppendLine("UserName,MachineId,AccountEmail,ChatTitle,Model,IsHeavy,Tokens,BurnTokens,SizeKB,Steps,UpdatedAt");
                 foreach (var c in chats)
                 {
                     sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                        "\"{0}\",\"{1}\",\"{2}\",\"{3}\",\"{4}\",{5},{6},{7},{8},\"{9}\"",
+                        "\"{0}\",\"{1}\",\"{2}\",\"{3}\",\"{4}\",{5},{6},{7},{8},{9},\"{10}\"",
                         CsvEsc(c.UserName), CsvEsc(c.MachineId), CsvEsc(c.AccountEmail),
                         CsvEsc(c.ChatTitle), CsvEsc(c.LastModel), c.IsHeavy ? "1" : "0",
-                        c.LastTokens, (long)Math.Round(c.LastSeenSize / 1024.0), c.Steps,
+                        c.LastTokens, c.EffectiveTokens, (long)Math.Round(c.LastSeenSize / 1024.0), c.Steps,
                         c.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)));
                 }
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
@@ -7989,7 +9309,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.7";
+        public const string CurrentVersion = "2.5.8";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 

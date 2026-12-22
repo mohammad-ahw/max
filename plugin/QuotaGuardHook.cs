@@ -163,9 +163,10 @@ namespace QuotaGuardHook
                     long sizeStop = GetFileLength(transcriptPath);
                     bool curHeavy = GetBool(state, "isHeavy", false);
                     Dictionary<string, long> dailyDeltaStop;
-                    long deltaBurnStop = ScanTranscriptIncremental(transcriptPath, sizeStop, state, curHeavy, isClaudeHook, out dailyDeltaStop);
+                    Dictionary<string, long> hourlyDeltaStop;
+                    long deltaBurnStop = ScanTranscriptIncremental(transcriptPath, sizeStop, state, curHeavy, isClaudeHook, out dailyDeltaStop, out hourlyDeltaStop);
                     if (sizeStop > 0) state["lastSeenSize"] = sizeStop;
-                    if (deltaBurnStop > 0) UpdateDailyUsage(stateDir, dailyDeltaStop, GetBool(state, "isHeavy", curHeavy));
+                    if (deltaBurnStop > 0) UpdateDailyUsage(stateDir, dailyDeltaStop, hourlyDeltaStop, GetBool(state, "isHeavy", curHeavy));
 
                     SaveState(statePath, state);
 
@@ -199,14 +200,15 @@ namespace QuotaGuardHook
                 if (orchestrating) isHeavy = false;
 
                 Dictionary<string, long> dailyDelta;
-                long deltaBurn = ScanTranscriptIncremental(transcriptPath, size, state, isHeavy, isClaudeHook, out dailyDelta);
+                Dictionary<string, long> hourlyDelta;
+                long deltaBurn = ScanTranscriptIncremental(transcriptPath, size, state, isHeavy, isClaudeHook, out dailyDelta, out hourlyDelta);
                 if (isClaudeHook && string.IsNullOrEmpty(model))
                 {
                     model = GetStr(state, "lastModel", "");
                     isHeavy = TestHeavy(model, true);
                 }
                 long tokens = GetLong(state, "lastTokens", 0);
-                if (deltaBurn > 0) UpdateDailyUsage(stateDir, dailyDelta, isHeavy);
+                if (deltaBurn > 0) UpdateDailyUsage(stateDir, dailyDelta, hourlyDelta, isHeavy);
 
                 bool strict = GetBool(cfg, "strictMode", false);
                 double strictScale = strict ? 0.75 : 1.0;
@@ -687,6 +689,11 @@ namespace QuotaGuardHook
             return dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
 
+        static string FormatDayHourKey(DateTime dt)
+        {
+            return dt.ToString("yyyy-MM-dd|HH", CultureInfo.InvariantCulture);
+        }
+
         static string ExtractTurnDayKey(string line, string fallbackDay)
         {
             var m = RxTimestamp.Match(line);
@@ -699,6 +706,18 @@ namespace QuotaGuardHook
             return fallbackDay;
         }
 
+        static string ExtractTurnDayHourKey(string line, string fallbackDayHour)
+        {
+            var m = RxTimestamp.Match(line);
+            if (m.Success)
+            {
+                DateTimeOffset dto;
+                if (DateTimeOffset.TryParse(m.Groups[1].Value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dto))
+                    return FormatDayHourKey(dto.ToLocalTime().DateTime);
+            }
+            return fallbackDayHour;
+        }
+
         static void AddDailyDelta(Dictionary<string, long> map, string dayKey, long amount)
         {
             if (string.IsNullOrEmpty(dayKey) || amount == 0) return;
@@ -709,10 +728,11 @@ namespace QuotaGuardHook
             else map[dayKey] = next;
         }
 
-        // Incremental transcript scanner: computes latest context size, cumulative weighted burn, and per-day burn map
-        static long ScanTranscriptIncremental(string path, long fileLength, Dictionary<string, object> state, bool isHeavy, bool isClaudeClient, out Dictionary<string, long> dailyDelta)
+        // Incremental transcript scanner: computes latest context size, cumulative weighted burn, and per-day/per-hour burn maps
+        static long ScanTranscriptIncremental(string path, long fileLength, Dictionary<string, object> state, bool isHeavy, bool isClaudeClient, out Dictionary<string, long> dailyDelta, out Dictionary<string, long> hourlyDelta)
         {
             dailyDelta = new Dictionary<string, long>(StringComparer.Ordinal);
+            hourlyDelta = new Dictionary<string, long>(StringComparer.Ordinal);
             if (string.IsNullOrWhiteSpace(path) || fileLength <= 0 || !File.Exists(path)) return 0L;
             long offset = GetLong(state, "lastParsedOffset", 0);
             if (offset < 0 || offset > fileLength) offset = 0;
@@ -724,10 +744,12 @@ namespace QuotaGuardHook
             int newTurns = 0;
             string lastMsgId = "";
             string lastMsgDay = "";
+            string lastMsgDayHour = "";
             long lastMsgBurn = 0L;
             long lastMsgCacheCreate = 0L;
             string detectedModel = "";
             string fallbackDay = FormatDayKey(DateTime.Now);
+            string fallbackDayHour = FormatDayHourKey(DateTime.Now);
 
             try
             {
@@ -772,6 +794,7 @@ namespace QuotaGuardHook
                             // Weighted quota burn: fresh input = 1x, cache_create = 1.25x, cache_read = 0.2x, output = 3x
                             long turnBurn = inTok + (long)Math.Round(cacheCreateTok * 1.25) + (long)Math.Round(cacheTok * 0.2) + (outTok * 3L);
                             string turnDay = ExtractTurnDayKey(line, fallbackDay);
+                            string turnDayHour = ExtractTurnDayHourKey(line, fallbackDayHour);
 
                             string msgId = "";
                             if (isClaudeClient)
@@ -786,7 +809,10 @@ namespace QuotaGuardHook
                                 deltaCacheCreate = deltaCacheCreate - lastMsgCacheCreate + cacheCreateTok;
                                 AddDailyDelta(dailyDelta, lastMsgDay, -lastMsgBurn);
                                 AddDailyDelta(dailyDelta, turnDay, turnBurn);
+                                AddDailyDelta(hourlyDelta, lastMsgDayHour, -lastMsgBurn);
+                                AddDailyDelta(hourlyDelta, turnDayHour, turnBurn);
                                 lastMsgDay = turnDay;
+                                lastMsgDayHour = turnDayHour;
                                 lastMsgBurn = turnBurn;
                                 lastMsgCacheCreate = cacheCreateTok;
                             }
@@ -795,9 +821,11 @@ namespace QuotaGuardHook
                                 deltaBurn += turnBurn;
                                 deltaCacheCreate += cacheCreateTok;
                                 AddDailyDelta(dailyDelta, turnDay, turnBurn);
+                                AddDailyDelta(hourlyDelta, turnDayHour, turnBurn);
                                 newTurns++;
                                 lastMsgId = msgId;
                                 lastMsgDay = turnDay;
+                                lastMsgDayHour = turnDayHour;
                                 lastMsgBurn = turnBurn;
                                 lastMsgCacheCreate = cacheCreateTok;
                             }
@@ -830,7 +858,7 @@ namespace QuotaGuardHook
             return deltaBurn;
         }
 
-        static void UpdateDailyUsage(string stateDir, Dictionary<string, long> dailyDelta, bool isHeavy)
+        static void UpdateDailyUsage(string stateDir, Dictionary<string, long> dailyDelta, Dictionary<string, long> hourlyDelta, bool isHeavy)
         {
             if (dailyDelta == null || dailyDelta.Count == 0) return;
             string path = Path.Combine(stateDir, "daily_usage.json");
@@ -871,6 +899,32 @@ namespace QuotaGuardHook
                     if (isHeavy)
                         entry["heavyBurnTokens"] = GetLong(entry, "heavyBurnTokens", 0) + kv.Value;
                     changed = true;
+                }
+                if (hourlyDelta != null)
+                {
+                    foreach (var hkv in hourlyDelta)
+                    {
+                        if (hkv.Value <= 0 || string.IsNullOrWhiteSpace(hkv.Key)) continue;
+                        int pipeIdx = hkv.Key.IndexOf('|');
+                        if (pipeIdx <= 0 || pipeIdx + 1 >= hkv.Key.Length) continue;
+                        string hDay = hkv.Key.Substring(0, pipeIdx);
+                        string hHour = hkv.Key.Substring(pipeIdx + 1);
+                        object rawEntry;
+                        if (!root.TryGetValue(hDay, out rawEntry)) continue;
+                        var entry = rawEntry as Dictionary<string, object>;
+                        if (entry == null) continue;
+                        Dictionary<string, object> hMap = null;
+                        object rawH;
+                        if (entry.TryGetValue("hourly", out rawH))
+                            hMap = rawH as Dictionary<string, object>;
+                        if (hMap == null)
+                        {
+                            hMap = new Dictionary<string, object>();
+                            entry["hourly"] = hMap;
+                        }
+                        hMap[hHour] = GetLong(hMap, hHour, 0) + hkv.Value;
+                        changed = true;
+                    }
                 }
                 if (!changed) return;
 
