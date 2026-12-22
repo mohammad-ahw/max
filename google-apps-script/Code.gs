@@ -202,6 +202,51 @@ function doPost(e) {
       u.uninstallDismissed = false;
     }
 
+    // Batch snapshot sync (periodic 5-min sync of recent conversations + daily/hourly maps)
+    if (payload.type === 'sync_snapshot' && Array.isArray(payload.conversations)) {
+      for (var si = 0; si < payload.conversations.length; si++) {
+        var sc = payload.conversations[si];
+        if (!sc) continue;
+        var sConvId = (sc.conversationId || '').toString().trim();
+        if (!sConvId) continue;
+        var sConvKey = userKey + '::' + sConvId;
+        var sPrev = store.conversations[sConvKey] || {
+          tokens: 0,
+          heavyTokens: 0,
+          steps: 0,
+          alertCount: 0
+        };
+        store.conversations[sConvKey] = {
+          convKey: sConvKey,
+          userKey: userKey,
+          userName: userName,
+          machineId: machineId,
+          accountEmail: sc.accountEmail || sPrev.accountEmail || payload.accountEmail || '',
+          client: sc.client || sPrev.client || 'antigravity',
+          isIde: Boolean(sc.isIde || sPrev.isIde || false),
+          cacheCreateTokens: Math.max(Number(sPrev.cacheCreateTokens || 0), Number(sc.cacheCreateTokens || 0)),
+          conversationId: sConvId,
+          chatTitle: sc.chatTitle || sPrev.chatTitle || '',
+          model: sc.model || sPrev.model || '',
+          isHeavy: Boolean(sc.isHeavy),
+          tokens: Math.max(Number(sPrev.tokens || 0), Number(sc.tokens || 0)),
+          totalBurnTokens: Math.max(Number(sPrev.totalBurnTokens || 0), Number(sc.totalBurnTokens || 0)),
+          sizeBytes: Math.max(Number(sPrev.sizeBytes || 0), Number(sc.sizeBytes || 0)),
+          steps: Math.max(Number(sPrev.steps || 0), Number(sc.steps || 0)),
+          browseCount: Math.max(Number(sPrev.browseCount || 0), Number(sc.browseCount || 0)),
+          visionCount: Math.max(Number(sPrev.visionCount || 0), Number(sc.visionCount || 0)),
+          cmdCount: Math.max(Number(sPrev.cmdCount || 0), Number(sc.cmdCount || 0)),
+          fileReadKB: Math.max(Number(sPrev.fileReadKB || 0), Number(sc.fileReadKB || 0)),
+          mcpCount: Math.max(Number(sPrev.mcpCount || 0), Number(sc.mcpCount || 0)),
+          subagentCount: Math.max(Number(sPrev.subagentCount || 0), Number(sc.subagentCount || 0)),
+          burnReason: sc.burnReason || sPrev.burnReason || '',
+          promptHint: sc.promptHint || sPrev.promptHint || '',
+          suggestion: sc.suggestion || sPrev.suggestion || '',
+          updatedAt: sc.updatedAt || sPrev.updatedAt || nowIso
+        };
+      }
+    }
+
     var convId = (payload.conversationId || '').toString().trim();
     if (convId) {
       var convKey = userKey + '::' + convId;

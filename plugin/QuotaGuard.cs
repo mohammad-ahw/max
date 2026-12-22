@@ -828,6 +828,208 @@ namespace QuotaGuard
             return key.Trim();
         }
 
+        public static void BackfillAntigravityHistoryAsync(Action<int> onDone)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int imported = 0;
+                try
+                {
+                    string marker = System.IO.Path.Combine(StateDir, "backfill_v1.done");
+                    if (File.Exists(marker))
+                    {
+                        if (onDone != null) onDone(0);
+                        return;
+                    }
+
+                    string brainDir = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        ".gemini", "antigravity", "brain");
+                    if (!Directory.Exists(brainDir))
+                    {
+                        try { File.WriteAllText(marker, DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture), Utf8NoBom); } catch { }
+                        if (onDone != null) onDone(0);
+                        return;
+                    }
+
+                    var rxIn = new System.Text.RegularExpressions.Regex("\"input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var rxCache = new System.Text.RegularExpressions.Regex("\"cache_read_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var rxCacheCreate = new System.Text.RegularExpressions.Regex("\"cache_creation_input_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var rxOut = new System.Text.RegularExpressions.Regex("\"output_tokens\"\\s*:\\s*(\\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var rxTs = new System.Text.RegularExpressions.Regex("\"timestamp\"\\s*:\\s*\"([^\"]+)\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var rxModel = new System.Text.RegularExpressions.Regex("\"model\"\\s*:\\s*\"([^\"]+)\"", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+                    DateTime cutoffUtc = DateTime.UtcNow.AddDays(-30);
+                    string activeEmail = GetActiveAntigravityEmail();
+                    var aggDaily = new Dictionary<string, long>(StringComparer.Ordinal);
+                    var aggHourly = new Dictionary<string, long>(StringComparer.Ordinal);
+                    string todayKey = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+                    foreach (string convDir in Directory.GetDirectories(brainDir))
+                    {
+                        try
+                        {
+                            string convId = System.IO.Path.GetFileName(convDir);
+                            if (string.IsNullOrWhiteSpace(convId)) continue;
+                            string stateFile = System.IO.Path.Combine(StateDir, convId + ".json");
+                            if (File.Exists(stateFile)) continue;
+
+                            string trPath = System.IO.Path.Combine(convDir, ".system_generated", "logs", "transcript.jsonl");
+                            if (!File.Exists(trPath)) continue;
+                            var fi = new FileInfo(trPath);
+                            if (fi.Length <= 0 || fi.LastWriteTimeUtc < cutoffUtc) continue;
+
+                            long totalBurn = 0L, totalCacheCreate = 0L, latestCtx = 0L;
+                            int turns = 0;
+                            string lastModel = "";
+                            DateTimeOffset lastTs = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+                            string fallbackDay = fi.LastWriteTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                            string fallbackHour = fi.LastWriteTime.ToString("HH", CultureInfo.InvariantCulture);
+
+                            using (var fs = new FileStream(trPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                            {
+                                long startPos = fi.Length > 8 * 1024 * 1024 ? (fi.Length - 8 * 1024 * 1024) : 0L;
+                                if (startPos > 0) fs.Seek(startPos, SeekOrigin.Begin);
+                                using (var sr = new StreamReader(fs, Encoding.UTF8, false, 65536))
+                                {
+                                    string line;
+                                    while ((line = sr.ReadLine()) != null)
+                                    {
+                                        if (line.IndexOf("\"input_tokens\"", StringComparison.Ordinal) < 0) continue;
+                                        var mIn = rxIn.Match(line);
+                                        if (!mIn.Success) continue;
+                                        long inTok = 0, cTok = 0, ccTok = 0, outTok = 0;
+                                        long.TryParse(mIn.Groups[1].Value, out inTok);
+                                        var mC = rxCache.Match(line); if (mC.Success) long.TryParse(mC.Groups[1].Value, out cTok);
+                                        var mCC = rxCacheCreate.Match(line); if (mCC.Success) long.TryParse(mCC.Groups[1].Value, out ccTok);
+                                        var mO = rxOut.Match(line); if (mO.Success) long.TryParse(mO.Groups[1].Value, out outTok);
+                                        var mM = rxModel.Match(line);
+                                        if (mM.Success)
+                                        {
+                                            string lm = mM.Groups[1].Value.Trim();
+                                            if (!string.IsNullOrEmpty(lm) && lm != "<synthetic>") lastModel = lm;
+                                        }
+                                        long ctx = inTok + cTok + ccTok;
+                                        if (ctx > 0) latestCtx = ctx;
+                                        long turnBurn = inTok + (long)Math.Round(ccTok * 1.25) + (long)Math.Round(cTok * 0.2) + (outTok * 3L);
+                                        if (turnBurn <= 0) continue;
+
+                                        string dayKey = fallbackDay;
+                                        string hourKey = fallbackHour;
+                                        var mT = rxTs.Match(line);
+                                        if (mT.Success)
+                                        {
+                                            DateTimeOffset dto;
+                                            if (DateTimeOffset.TryParse(mT.Groups[1].Value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dto))
+                                            {
+                                                var ldt = dto.ToLocalTime().DateTime;
+                                                dayKey = ldt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                                                hourKey = ldt.ToString("HH", CultureInfo.InvariantCulture);
+                                                if (dto > lastTs) lastTs = dto;
+                                            }
+                                        }
+                                        totalBurn += turnBurn;
+                                        totalCacheCreate += ccTok;
+                                        turns++;
+                                        long prevD;
+                                        aggDaily[dayKey] = (aggDaily.TryGetValue(dayKey, out prevD) ? prevD : 0L) + turnBurn;
+                                        if (dayKey == todayKey)
+                                        {
+                                            long prevH;
+                                            aggHourly[hourKey] = (aggHourly.TryGetValue(hourKey, out prevH) ? prevH : 0L) + turnBurn;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (totalBurn <= 0) continue;
+                            string title = ResolveChatTitle(convId, "");
+                            var st = new Dictionary<string, object>
+                            {
+                                { "conversationId", convId },
+                                { "chatTitle", title },
+                                { "accountEmail", activeEmail ?? "" },
+                                { "client", "antigravity" },
+                                { "isIde", false },
+                                { "cacheCreateTokens", totalCacheCreate },
+                                { "lastModel", lastModel },
+                                { "isHeavy", false },
+                                { "lastTokens", latestCtx },
+                                { "totalBurnTokens", totalBurn },
+                                { "heavyBurnTokens", 0L },
+                                { "lastParsedOffset", fi.Length },
+                                { "parsedTurns", turns },
+                                { "steps", turns },
+                                { "lastSeenSize", fi.Length },
+                                { "updatedAt", lastTs.ToString("o", CultureInfo.InvariantCulture) }
+                            };
+                            File.WriteAllText(stateFile, Serialize(st), Utf8NoBom);
+                            imported++;
+                        }
+                        catch { }
+                    }
+
+                    if (aggDaily.Count > 0)
+                    {
+                        string dailyPath = System.IO.Path.Combine(StateDir, "daily_usage.json");
+                        Mutex dm = null;
+                        bool locked = false;
+                        try
+                        {
+                            dm = new Mutex(false, "Local\\QuotaGuardDaily");
+                            try { locked = dm.WaitOne(2000); }
+                            catch (AbandonedMutexException) { locked = true; }
+                            if (locked)
+                            {
+                                var root = File.Exists(dailyPath) ? (TryParseJson(File.ReadAllText(dailyPath, Utf8NoBom)) ?? new Dictionary<string, object>()) : new Dictionary<string, object>();
+                                foreach (var kv in aggDaily)
+                                {
+                                    object raw;
+                                    Dictionary<string, object> entry = (root.TryGetValue(kv.Key, out raw) ? raw as Dictionary<string, object> : null);
+                                    if (entry == null)
+                                    {
+                                        entry = new Dictionary<string, object>
+                                        {
+                                            { "burnTokens", 0L },
+                                            { "heavyBurnTokens", 0L },
+                                            { "warned85", false },
+                                            { "warned100", false },
+                                            { "warned15M", false },
+                                            { "warned18M", false },
+                                            { "warned20M", false }
+                                        };
+                                        root[kv.Key] = entry;
+                                    }
+                                    entry["burnTokens"] = GetLong(entry, "burnTokens", 0) + kv.Value;
+                                    if (kv.Key == todayKey && aggHourly.Count > 0)
+                                    {
+                                        object rawH;
+                                        var hMap = (entry.TryGetValue("hourly", out rawH) ? rawH as Dictionary<string, object> : null) ?? new Dictionary<string, object>();
+                                        foreach (var hkv in aggHourly)
+                                            hMap[hkv.Key] = GetLong(hMap, hkv.Key, 0) + hkv.Value;
+                                        entry["hourly"] = hMap;
+                                    }
+                                }
+                                File.WriteAllText(dailyPath, Serialize(root), Utf8NoBom);
+                            }
+                        }
+                        finally
+                        {
+                            if (dm != null)
+                            {
+                                if (locked) try { dm.ReleaseMutex(); } catch { }
+                                dm.Dispose();
+                            }
+                        }
+                    }
+
+                    try { File.WriteAllText(marker, DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture), Utf8NoBom); } catch { }
+                }
+                catch { }
+                if (onDone != null) onDone(imported);
+            });
+        }
+
         public static Dictionary<int, long> LoadTodayHourlyBurnMap()
         {
             var map = new Dictionary<int, long>();
@@ -1221,6 +1423,83 @@ namespace QuotaGuard
 
     static class CloudSync
     {
+        public static void PushSnapshotAsync()
+        {
+            var cfg = DataStore.LoadConfig();
+            if (string.IsNullOrWhiteSpace(cfg.syncUrl) || string.IsNullOrWhiteSpace(cfg.userName)) return;
+            string activeEmail = DataStore.GetActiveAntigravityEmail();
+            if (!DataStore.IsWorkAccount(activeEmail, cfg.workEmail)) return;
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var localChats = DataStore.LoadLocalConversations(cfg);
+                    DateTimeOffset cutoff = DateTimeOffset.Now.AddDays(-30);
+                    var convPayloads = new List<Dictionary<string, object>>();
+                    for (int i = 0; i < localChats.Count && convPayloads.Count < 30; i++)
+                    {
+                        var c = localChats[i];
+                        if (c.UpdatedAt < cutoff) continue;
+                        string cEmail = string.IsNullOrWhiteSpace(c.AccountEmail) ? activeEmail : c.AccountEmail;
+                        if (!DataStore.IsWorkAccount(cEmail, cfg.workEmail)) continue;
+                        convPayloads.Add(new Dictionary<string, object>
+                        {
+                            { "conversationId", c.ConversationId ?? "" },
+                            { "chatTitle", c.ChatTitle ?? "" },
+                            { "accountEmail", cEmail ?? "" },
+                            { "client", string.IsNullOrWhiteSpace(c.Client) ? "antigravity" : c.Client },
+                            { "isIde", c.IsIde },
+                            { "cacheCreateTokens", c.CacheCreateTokens },
+                            { "model", c.LastModel ?? "" },
+                            { "isHeavy", c.IsHeavy },
+                            { "tokens", c.LastTokens },
+                            { "totalBurnTokens", c.EffectiveTokens },
+                            { "sizeBytes", c.LastSeenSize },
+                            { "steps", c.Steps },
+                            { "browseCount", c.BrowseCount },
+                            { "visionCount", c.VisionCount },
+                            { "cmdCount", c.CmdCount },
+                            { "fileReadKB", c.FileReadKB },
+                            { "mcpCount", c.McpCount },
+                            { "subagentCount", c.SubagentCount },
+                            { "updatedAt", c.UpdatedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) }
+                        });
+                    }
+
+                    var d = new Dictionary<string, object>
+                    {
+                        { "type", "sync_snapshot" },
+                        { "userName", cfg.userName },
+                        { "machineId", string.IsNullOrWhiteSpace(cfg.machineId) ? Environment.MachineName : cfg.machineId },
+                        { "accountEmail", activeEmail ?? "" },
+                        { "updatedAt", DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
+                        { "conversations", convPayloads }
+                    };
+                    var dailyMap = DataStore.LoadDailyBurnMap();
+                    if (dailyMap.Count > 0) d["dailyUsage"] = dailyMap;
+                    var hourlyMap = DataStore.LoadTodayHourlyBurnMap();
+                    if (hourlyMap.Count > 0)
+                    {
+                        var hStr = new Dictionary<string, long>(StringComparer.Ordinal);
+                        foreach (var hkv in hourlyMap) hStr[hkv.Key.ToString("00", CultureInfo.InvariantCulture)] = hkv.Value;
+                        d["todayHourly"] = hStr;
+                        d["todayHourlyDate"] = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    }
+
+                    string body = DataStore.Serialize(d);
+                    var req = (HttpWebRequest)WebRequest.Create(cfg.syncUrl.Trim());
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 15000;
+                    byte[] bytes = Encoding.UTF8.GetBytes(body);
+                    using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                    using (var resp = (HttpWebResponse)req.GetResponse()) { }
+                }
+                catch { }
+            });
+        }
+
         public static void PushPayloadAsync(string rawHookJson)
         {
             var cfg = DataStore.LoadConfig();
@@ -1494,6 +1773,24 @@ namespace QuotaGuard
                 });
             };
             periodicSyncTimer.Start();
+
+            // Periodic 5-minute full snapshot sync for all clients (pushes recent chats + daily/hourly usage)
+            var snapshotSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+            snapshotSyncTimer.Tick += delegate { CloudSync.PushSnapshotAsync(); };
+            snapshotSyncTimer.Start();
+
+            // One-time background backfill of past 30d Antigravity transcripts for new installs, followed by an initial snapshot sync
+            DataStore.BackfillAntigravityHistoryAsync(delegate(int imported)
+            {
+                CloudSync.PushSnapshotAsync();
+                if (imported > 0)
+                {
+                    app.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (dashboard != null && dashboard.IsVisible) dashboard.RefreshData();
+                    }));
+                }
+            });
 
             StartWatcher();
 
@@ -4767,6 +5064,7 @@ namespace QuotaGuard
                 cfg.syncUrl = string.IsNullOrWhiteSpace(enteredSync) ? GuardConfig.DefaultSyncUrl : enteredSync;
                 DataStore.SaveConfig(cfg);
                 foreach (var em in onboardEmails) CloudSync.NotifyEmailAddedAsync(em);
+                CloudSync.PushSnapshotAsync();
                 settingsLoaded = false;
                 onboardInitialized = false;
                 onboardingOverlay.Visibility = Visibility.Collapsed;
@@ -7136,7 +7434,7 @@ namespace QuotaGuard
                         Color barClr;
                         string statusTxt;
                         string dummy;
-                        EvaluateDailyBurn(b, machineId, cfg.strictMode, out statusTxt, out barClr, out dummy);
+                        EvaluateDailyBurn(b, machineId, isSelf ? cfg.strictMode : false, out statusTxt, out barClr, out dummy);
 
                         var col = new Grid { Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = new Thickness(count <= 10 ? 2 : 1, 0, count <= 10 ? 2 : 1, 0) };
                         col.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -9270,7 +9568,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.5.8";
+        public const string CurrentVersion = "2.5.9";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
