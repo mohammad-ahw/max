@@ -220,7 +220,11 @@ namespace QuotaGuard
     {
         public const string HandoffPrompt = "نتیجه کار، تصمیم‌های گرفته‌شده، فایل‌های تغییریافته و قدم بعدی را در ۵ خط خلاصه کن تا با آن یک چت تازه باز کنم.";
         static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+        static readonly object JsonSync = new object();
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+        static readonly object ConvCacheLock = new object();
+        static readonly Dictionary<string, KeyValuePair<DateTime, ConversationInfo>> ConvFileCache = new Dictionary<string, KeyValuePair<DateTime, ConversationInfo>>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, string> ChatTitleCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static FontFamily cachedFont;
 
         public static FontFamily AppFont
@@ -266,6 +270,11 @@ namespace QuotaGuard
             if (!existingCorrupt && !string.IsNullOrWhiteSpace(trimmed)) return trimmed;
             if (!string.IsNullOrWhiteSpace(conversationId))
             {
+                lock (ConvCacheLock)
+                {
+                    string cached;
+                    if (ChatTitleCache.TryGetValue(conversationId, out cached)) return cached;
+                }
                 try
                 {
                     string ann = System.IO.Path.Combine(
@@ -278,11 +287,16 @@ namespace QuotaGuard
                         if (m.Success)
                         {
                             string recovered = m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\").Trim();
-                            if (!string.IsNullOrWhiteSpace(recovered)) return recovered;
+                            if (!string.IsNullOrWhiteSpace(recovered))
+                            {
+                                lock (ConvCacheLock) { ChatTitleCache[conversationId] = recovered; }
+                                return recovered;
+                            }
                         }
                     }
                 }
                 catch { }
+                lock (ConvCacheLock) { ChatTitleCache[conversationId] = existingCorrupt ? "" : trimmed; }
             }
             return existingCorrupt ? "" : trimmed;
         }
@@ -702,24 +716,46 @@ namespace QuotaGuard
         public static List<ConversationInfo> LoadLocalConversations(GuardConfig cfg)
         {
             var list = new List<ConversationInfo>();
+            string uName = string.IsNullOrWhiteSpace(cfg.userName) ? "سیستم محلی" : cfg.userName;
+            string mId = cfg.machineId;
             try
             {
-                foreach (string file in Directory.GetFiles(StateDir, "*.json"))
+                string[] files = Directory.GetFiles(StateDir, "*.json");
+                var activeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string file in files)
                 {
                     string name = System.IO.Path.GetFileName(file);
                     if (string.Equals(name, "config.json", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(name, "team_cache.json", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(name, "daily_usage.json", StringComparison.OrdinalIgnoreCase)) continue;
+                    activeFiles.Add(file);
                     try
                     {
+                        DateTime mtime = File.GetLastWriteTimeUtc(file);
+                        ConversationInfo cachedInfo = null;
+                        lock (ConvCacheLock)
+                        {
+                            KeyValuePair<DateTime, ConversationInfo> hit;
+                            if (ConvFileCache.TryGetValue(file, out hit) && hit.Key == mtime && hit.Value != null)
+                                cachedInfo = hit.Value;
+                        }
+                        if (cachedInfo != null)
+                        {
+                            cachedInfo.UserName = uName;
+                            cachedInfo.MachineId = mId;
+                            list.Add(cachedInfo);
+                            continue;
+                        }
+
                         string raw = File.ReadAllText(file, Utf8NoBom);
-                        var d = Json.Deserialize<Dictionary<string, object>>(raw);
+                        Dictionary<string, object> d;
+                        lock (JsonSync) { d = Json.Deserialize<Dictionary<string, object>>(raw); }
                         if (d == null) continue;
                         var info = new ConversationInfo
                         {
                             FilePath = file,
-                            UserName = string.IsNullOrWhiteSpace(cfg.userName) ? "سیستم محلی" : cfg.userName,
-                            MachineId = cfg.machineId,
+                            UserName = uName,
+                            MachineId = mId,
                             AccountEmail = GetStr(d, "accountEmail", ""),
                             Client = GetStr(d, "client", "antigravity"),
                             ConversationId = GetStr(d, "conversationId", System.IO.Path.GetFileNameWithoutExtension(file)),
@@ -746,10 +782,20 @@ namespace QuotaGuard
                         if (DateTimeOffset.TryParse(GetStr(d, "updatedAt", ""), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out dt))
                             info.UpdatedAt = dt;
                         else
-                            info.UpdatedAt = new DateTimeOffset(File.GetLastWriteTimeUtc(file), TimeSpan.Zero);
+                            info.UpdatedAt = new DateTimeOffset(mtime, TimeSpan.Zero);
+                        lock (ConvCacheLock) { ConvFileCache[file] = new KeyValuePair<DateTime, ConversationInfo>(mtime, info); }
                         list.Add(info);
                     }
                     catch { }
+                }
+                lock (ConvCacheLock)
+                {
+                    if (ConvFileCache.Count > activeFiles.Count + 20)
+                    {
+                        var stale = new List<string>();
+                        foreach (var k in ConvFileCache.Keys) if (!activeFiles.Contains(k)) stale.Add(k);
+                        foreach (var k in stale) ConvFileCache.Remove(k);
+                    }
                 }
             }
             catch { }
@@ -1352,11 +1398,11 @@ namespace QuotaGuard
 
         public static Dictionary<string, object> TryParseJson(string text)
         {
-            try { return Json.Deserialize<Dictionary<string, object>>(text); }
+            try { lock (JsonSync) { return Json.Deserialize<Dictionary<string, object>>(text); } }
             catch { return null; }
         }
 
-        public static string Serialize(object obj) { return Json.Serialize(obj); }
+        public static string Serialize(object obj) { lock (JsonSync) { return Json.Serialize(obj); } }
 
         public static string ToPersianDigits(string input)
         {
@@ -5301,6 +5347,7 @@ namespace QuotaGuard
             {
                 pageTitle.Text = "پنل ادمین";
                 pageSubtitle.Text = "همه کاربران و گفتگوها";
+                RefreshData();
             }
             else
             {
@@ -5799,8 +5846,8 @@ namespace QuotaGuard
             RenderOverviewInsights(activeUserChats, cfg);
             RenderConversations(activeUserChats, cfg);
 
-            // 2. Admin view data (only populated when admin mode is unlocked)
-            if (isAdmin)
+            // 2. Admin view data (only render when admin tab is active so Overview stays instant)
+            if (isAdmin && activeView == "admin")
             {
                 var team = hasSync ? DataStore.LoadCachedTeamSummary() : null;
                 List<TeamUserSummary> users = new List<TeamUserSummary>();
@@ -9678,7 +9725,7 @@ namespace QuotaGuard
 
     static class AppUpdater
     {
-        public const string CurrentVersion = "2.6.0";
+        public const string CurrentVersion = "2.6.1";
         public const string GitHubRepo = "mohammad-ahw/max";
         static string TempUpdateDir { get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "QuotaGuardUpdate"); } }
 
